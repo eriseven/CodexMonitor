@@ -11,35 +11,33 @@ pub(crate) struct AuthAccount {
 
 pub(crate) fn build_account_response(
     response: Option<Value>,
-    fallback: Option<AuthAccount>,
+    read_fallback: impl FnOnce() -> Option<AuthAccount>,
 ) -> Value {
+    let response = response.filter(|value| value.get("error").is_none_or(Value::is_null));
+    let payload = response
+        .as_ref()
+        .map(|value| value.get("result").unwrap_or(value));
+    let logged_out = payload
+        .and_then(|value| value.get("account"))
+        .is_some_and(Value::is_null);
     let mut account = response
         .as_ref()
         .and_then(extract_account_map)
         .unwrap_or_default();
-    if let Some(fallback) = fallback {
-        let account_type = account
-            .get("type")
-            .and_then(|value| value.as_str())
-            .map(|value| value.to_ascii_lowercase());
-        let allow_fallback = account.is_empty()
-            || matches!(
-                account_type.as_deref(),
-                None | Some("chatgpt") | Some("unknown")
-            );
-        if allow_fallback {
-            if !account.contains_key("email") {
-                if let Some(email) = fallback.email {
-                    account.insert("email".to_string(), Value::String(email));
-                }
+
+    // An explicit null is authoritative. Enrich only legacy ChatGPT responses
+    // that carry no identity, so a stale file cannot supply another user's data.
+    let partial_chatgpt = account.get("type").and_then(Value::as_str) == Some("chatgpt")
+        && !account.contains_key("email")
+        && !account.contains_key("planType");
+    if !logged_out && (account.is_empty() || partial_chatgpt) {
+        if let Some(fallback) = read_fallback() {
+            account.insert("type".into(), Value::String("chatgpt".into()));
+            if let Some(email) = fallback.email {
+                account.insert("email".into(), Value::String(email));
             }
-            if !account.contains_key("planType") {
-                if let Some(plan) = fallback.plan_type {
-                    account.insert("planType".to_string(), Value::String(plan));
-                }
-            }
-            if !account.contains_key("type") {
-                account.insert("type".to_string(), Value::String("chatgpt".to_string()));
+            if let Some(plan) = fallback.plan_type {
+                account.insert("planType".into(), Value::String(plan));
             }
         }
     }
@@ -168,13 +166,50 @@ mod tests {
     }
 
     #[test]
+    fn logout_wins_over_an_old_auth_file() {
+        let result = json!({"account": null, "requiresOpenaiAuth": true});
+        for response in [result.clone(), json!({"result": result})] {
+            assert_eq!(
+                build_account_response(Some(response), || panic!("unexpected auth file read")),
+                result
+            );
+        }
+    }
+
+    #[test]
+    fn rpc_errors_and_no_session_use_local_account() {
+        for response in [None, Some(json!({"error": {"code": -32600}}))] {
+            let result = build_account_response(response, || Some(fallback_account()));
+            assert_eq!(result["account"]["email"], "chatgpt@example.com");
+        }
+        assert_eq!(
+            build_account_response(None, || None),
+            json!({"account": null})
+        );
+    }
+
+    #[test]
+    fn server_accounts_do_not_inherit_stale_fields() {
+        for account in [
+            json!({"type": "apiKey"}),
+            json!({"type":"chatgpt", "email":null, "planType":"pro"}),
+        ] {
+            let response = json!({"result":{"account":account}});
+            assert_eq!(
+                build_account_response(Some(response), || Some(fallback_account()))["account"],
+                account
+            );
+        }
+    }
+
+    #[test]
     fn build_account_response_does_not_fallback_for_apikey() {
         let response = Some(json!({
             "account": {
                 "type": "apikey"
             }
         }));
-        let result = build_account_response(response, Some(fallback_account()));
+        let result = build_account_response(response, || Some(fallback_account()));
         let account = result_account_map(&result);
 
         assert_eq!(account.get("type").and_then(Value::as_str), Some("apikey"));
@@ -184,7 +219,7 @@ mod tests {
 
     #[test]
     fn build_account_response_falls_back_when_account_missing() {
-        let result = build_account_response(None, Some(fallback_account()));
+        let result = build_account_response(None, || Some(fallback_account()));
         let account = result_account_map(&result);
 
         assert_eq!(
@@ -205,7 +240,7 @@ mod tests {
                 "type": "chatgpt"
             }
         }));
-        let result = build_account_response(response, Some(fallback_account()));
+        let result = build_account_response(response, || Some(fallback_account()));
         let account = result_account_map(&result);
 
         assert_eq!(account.get("type").and_then(Value::as_str), Some("chatgpt"));

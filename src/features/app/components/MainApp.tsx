@@ -495,6 +495,7 @@ export default function MainApp() {
     refreshAccountInfo,
     refreshAccountRateLimits,
   } = useThreads({
+    workspaces,
     activeWorkspace,
     onWorkspaceConnected: markWorkspaceConnected,
     onDebug: addDebugEntry,

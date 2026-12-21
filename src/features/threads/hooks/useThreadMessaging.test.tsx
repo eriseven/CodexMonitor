@@ -682,6 +682,8 @@ describe("useThreadMessaging telemetry", () => {
   it("routes uncommitted review to an explicit workspace override", async () => {
     const ensureThreadForActiveWorkspace = vi.fn(async () => "thread-active");
     const ensureThreadForWorkspace = vi.fn(async () => "thread-override");
+    const startThreadForWorkspace = vi.fn(async () => "child-override");
+    vi.mocked(startReviewService).mockResolvedValueOnce({ result: { reviewThreadId: "child-override" } });
 
     const { result } = renderHook(() =>
       useThreadMessaging({
@@ -692,6 +694,7 @@ describe("useThreadMessaging telemetry", () => {
         effort: null,
         collaborationMode: null,
         reviewDeliveryMode: "detached",
+        startThreadForWorkspace,
         steerEnabled: false,
         customPrompts: [],
         threadStatusById: {},
@@ -721,11 +724,12 @@ describe("useThreadMessaging telemetry", () => {
 
     expect(ensureThreadForActiveWorkspace).not.toHaveBeenCalled();
     expect(ensureThreadForWorkspace).toHaveBeenCalledWith("ws-2");
+    expect(startThreadForWorkspace).toHaveBeenCalledWith("ws-2", { activate: false });
     expect(startReviewService).toHaveBeenCalledWith(
       "ws-2",
-      "thread-override",
+      "child-override",
       { type: "uncommittedChanges" },
-      "detached",
+      "inline",
     );
   });
 
@@ -741,6 +745,7 @@ describe("useThreadMessaging telemetry", () => {
       useThreadMessaging({
         activeWorkspace: workspace,
         activeThreadId: "thread-parent",
+        startThreadForWorkspace: vi.fn(async () => "thread-review-1"),
         accessMode: "current",
         model: null,
         effort: null,

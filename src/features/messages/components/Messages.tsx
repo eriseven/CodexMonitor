@@ -5,7 +5,7 @@ import type {
   ConversationItem,
   OpenAppTarget,
   RequestUserInputRequest,
-  RequestUserInputResponse,
+  InputResponse,
 } from "../../../types";
 import { PlanReadyFollowupMessage } from "../../app/components/PlanReadyFollowupMessage";
 import { RequestUserInputMessage } from "../../app/components/RequestUserInputMessage";
@@ -41,7 +41,7 @@ type MessagesProps = {
   userInputRequests?: RequestUserInputRequest[];
   onUserInputSubmit?: (
     request: RequestUserInputRequest,
-    response: RequestUserInputResponse,
+    response: InputResponse,
   ) => void;
   onPlanAccept?: () => void;
   onPlanSubmitChanges?: (changes: string) => void;

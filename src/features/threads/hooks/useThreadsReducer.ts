@@ -147,6 +147,7 @@ export type ThreadAction =
       workspaceId: string;
       cursor: string | null;
     }
+  | { type: "serverRequestFailed"; request: ApprovalRequest | RequestUserInputRequest }
   | { type: "addApproval"; approval: ApprovalRequest }
   | { type: "removeApproval"; requestId: number | string; workspaceId: string }
   | { type: "addUserInputRequest"; request: RequestUserInputRequest }

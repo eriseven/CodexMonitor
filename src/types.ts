@@ -1,3 +1,5 @@
+import type { McpElicitation, McpReply } from "@utils/mcpElicitation";
+
 export type WorkspaceSettings = {
   sidebarCollapsed: boolean;
   sortOrder?: number | null;
@@ -114,6 +116,7 @@ export type ConversationItem =
         header: string;
         question: string;
         answers: string[];
+        isSecret?: boolean;
       }[];
     }
   | { id: string; kind: "reasoning"; summary: string; content: string }
@@ -385,6 +388,7 @@ export type CodexUpdateResult = {
 };
 
 export type ApprovalRequest = {
+  failed?: boolean;
   workspace_id: string;
   request_id: number | string;
   method: string;
@@ -401,17 +405,20 @@ export type RequestUserInputQuestion = {
   header: string;
   question: string;
   isOther?: boolean;
+  isSecret?: boolean;
   options?: RequestUserInputOption[];
 };
 
 export type RequestUserInputParams = {
   thread_id: string;
-  turn_id: string;
-  item_id: string;
+  turn_id: string | null;
+  item_id?: string;
+  elicitation?: McpElicitation;
   questions: RequestUserInputQuestion[];
 };
 
 export type RequestUserInputRequest = {
+  failed?: boolean;
   workspace_id: string;
   request_id: number | string;
   params: RequestUserInputParams;
@@ -420,6 +427,8 @@ export type RequestUserInputRequest = {
 export type RequestUserInputAnswer = {
   answers: string[];
 };
+
+export type InputResponse = RequestUserInputResponse | McpReply;
 
 export type RequestUserInputResponse = {
   answers: Record<string, RequestUserInputAnswer>;

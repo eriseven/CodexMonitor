@@ -88,11 +88,14 @@ type UseThreadMessagingOptions = {
     options?: { activate?: boolean },
   ) => Promise<string | null>;
   updateThreadParent: (parentId: string, childIds: string[]) => void;
-  registerDetachedReviewChild?: (
+  startThreadForWorkspace?: (
+    workspaceId: string, options: { activate: false },
+  ) => Promise<string | null>;
+  beginDetachedReview?: (
     workspaceId: string,
     parentId: string,
     childId: string,
-  ) => void;
+  ) => (started: boolean) => void;
   renameThread?: (workspaceId: string, threadId: string, name: string) => void;
 };
 
@@ -128,7 +131,8 @@ export function useThreadMessaging({
   refreshThread,
   forkThreadForWorkspace,
   updateThreadParent,
-  registerDetachedReviewChild,
+  startThreadForWorkspace,
+  beginDetachedReview,
   renameThread,
 }: UseThreadMessagingOptions) {
   const sendMessageToThread = useCallback(
@@ -502,30 +506,30 @@ export function useThreadMessaging({
         return false;
       }
 
-      const lockParentThread = reviewDeliveryMode !== "detached";
-      if (lockParentThread) {
-        markProcessing(threadId, true);
-        markReviewing(threadId, true);
-        safeMessageActivity();
-      }
-      onDebug?.({
-        id: `${Date.now()}-client-review-start`,
-        timestamp: Date.now(),
-        source: "client",
-        label: "review/start",
-        payload: {
-          workspaceId,
-          threadId,
-          target,
-        },
-      });
+      const detached = reviewDeliveryMode === "detached";
+      let reviewId: string | null = null;
+      let finishStart: ((started: boolean) => void) | undefined;
       try {
-        const response = await startReviewService(
-          workspaceId,
-          threadId,
-          target,
-          reviewDeliveryMode,
-        );
+        if (detached) {
+          const child = await startThreadForWorkspace?.(workspaceId, { activate: false });
+          if (!child || child === threadId)
+            throw new Error("Could not create a separate review thread.");
+          reviewId = child;
+          finishStart = beginDetachedReview?.(workspaceId, threadId, child);
+        } else {
+          reviewId = threadId;
+        }
+        markProcessing(reviewId, true);
+        markReviewing(reviewId, true);
+        safeMessageActivity();
+        onDebug?.({
+          id: `${Date.now()}-client-review-start`,
+          timestamp: Date.now(),
+          source: "client",
+          label: "review/start",
+          payload: { workspaceId, threadId: reviewId, target, delivery: "inline" },
+        });
+        const response = await startReviewService(workspaceId, reviewId, target, "inline");
         onDebug?.({
           id: `${Date.now()}-server-review-start`,
           timestamp: Date.now(),
@@ -534,47 +538,45 @@ export function useThreadMessaging({
           payload: response,
         });
         const rpcError = extractRpcErrorMessage(response);
-        if (rpcError) {
-          if (lockParentThread) {
-            markProcessing(threadId, false);
-            markReviewing(threadId, false);
-            setActiveTurnId(threadId, null);
-          }
-          pushThreadErrorMessage(threadId, `Review failed to start: ${rpcError}`);
-          safeMessageActivity();
-          return false;
+        if (rpcError) throw new Error(rpcError);
+        const envelope = response as Record<string, unknown> | null;
+        const result = (envelope?.result ?? envelope) as Record<string, unknown> | null;
+        const turn = result?.turn as Record<string, unknown> | undefined;
+        if (turn?.status === "failed" || turn?.status === "interrupted" || turn?.error) {
+          throw new Error(extractRpcErrorMessage(turn) ?? "Review did not start.");
         }
-        const reviewThreadId = extractReviewThreadId(response);
-        if (reviewThreadId && reviewThreadId !== threadId) {
-          updateThreadParent(threadId, [reviewThreadId]);
-          if (reviewDeliveryMode === "detached") {
-            registerDetachedReviewChild?.(workspaceId, threadId, reviewThreadId);
-            const reviewTitle = buildReviewThreadTitle(target);
-            if (reviewTitle && !getCustomName(workspaceId, reviewThreadId)) {
-              renameThread?.(workspaceId, reviewThreadId, reviewTitle);
-            }
-          }
+        const reportedId = extractReviewThreadId(response);
+        if ((detached || reportedId) && reportedId !== reviewId) {
+          throw new Error("Unexpected review thread in the server response.");
         }
-        return true;
       } catch (error) {
-        if (lockParentThread) {
-          markProcessing(threadId, false);
-          markReviewing(threadId, false);
+        finishStart?.(false);
+        if (reviewId) {
+          markProcessing(reviewId, false);
+          markReviewing(reviewId, false);
+          setActiveTurnId(reviewId, null);
         }
+        const message = error instanceof Error ? error.message : String(error);
         onDebug?.({
           id: `${Date.now()}-client-review-start-error`,
           timestamp: Date.now(),
           source: "error",
           label: "review/start error",
-          payload: error instanceof Error ? error.message : String(error),
+          payload: message,
         });
-        pushThreadErrorMessage(
-          threadId,
-          error instanceof Error ? error.message : String(error),
-        );
+        pushThreadErrorMessage(threadId, `Review failed to start: ${message}`);
         safeMessageActivity();
         return false;
       }
+      if (detached) {
+        updateThreadParent(threadId, [reviewId]);
+        finishStart?.(true);
+        const title = buildReviewThreadTitle(target);
+        if (title && !getCustomName(workspaceId, reviewId)) {
+          renameThread?.(workspaceId, reviewId, title);
+        }
+      }
+      return true;
     },
     [
       activeWorkspace,
@@ -588,7 +590,8 @@ export function useThreadMessaging({
       safeMessageActivity,
       setActiveTurnId,
       reviewDeliveryMode,
-      registerDetachedReviewChild,
+      startThreadForWorkspace,
+      beginDetachedReview,
       renameThread,
       updateThreadParent,
     ],

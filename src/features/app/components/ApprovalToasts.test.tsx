@@ -30,6 +30,37 @@ const approvals: ApprovalRequest[] = [
 ];
 
 describe("ApprovalToasts", () => {
+  it("requires explicit permission approval even for a command-shaped request", () => {
+    const onDecision = vi.fn();
+    const request = {
+      ...approvals[0],
+      method: "item/permissions/requestApproval",
+      params: {
+        command: "git status",
+        permissions: {
+          network: { enabled: true },
+          fileSystem: { entries: [{ path: { type: "path", path: "/tmp/test" }, access: "write" }] },
+        },
+      },
+    };
+    const { unmount } = render(
+      <ApprovalToasts
+        approvals={[request]}
+        workspaces={workspaces}
+        onDecision={onDecision}
+        onRemember={vi.fn()}
+      />,
+    );
+    fireEvent.keyDown(window, { key: "Enter" });
+    expect(onDecision).not.toHaveBeenCalled();
+    expect(screen.queryByText("Always allow")).toBeNull();
+    expect(screen.getByText(/Network access/)).toBeTruthy();
+    expect(screen.getByText(/Write.*\/tmp\/test/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Allow for this turn"));
+    expect(onDecision).toHaveBeenCalledWith(request, "accept");
+    unmount();
+  });
+
   it("renders live-region semantics and handles Enter on primary request", () => {
     const onDecision = vi.fn();
     render(

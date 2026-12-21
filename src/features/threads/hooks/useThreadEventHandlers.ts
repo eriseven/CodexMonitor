@@ -15,8 +15,10 @@ import { useThreadItemEvents } from "./useThreadItemEvents";
 import { useThreadTurnEvents } from "./useThreadTurnEvents";
 import { useThreadUserInputEvents } from "./useThreadUserInputEvents";
 import type { ThreadAction } from "./useThreadsReducer";
+import type { ServerRequests } from "./serverRequests";
 
 type ThreadEventHandlersOptions = {
+  requests: ServerRequests;
   activeThreadId: string | null;
   dispatch: Dispatch<ThreadAction>;
   getItemsForThread: (threadId: string) => ConversationItem[];
@@ -58,6 +60,7 @@ type ThreadEventHandlersOptions = {
 };
 
 export function useThreadEventHandlers({
+  requests,
   activeThreadId,
   dispatch,
   getItemsForThread,
@@ -83,10 +86,11 @@ export function useThreadEventHandlers({
   pendingInterruptsRef,
 }: ThreadEventHandlersOptions) {
   const onApprovalRequest = useThreadApprovalEvents({
+    requests,
     dispatch,
     approvalAllowlistRef,
   });
-  const onRequestUserInput = useThreadUserInputEvents({ dispatch });
+  const onRequestUserInput = useThreadUserInputEvents({ dispatch, requests });
   const {
     onHookStarted: handleHookStarted,
     onHookCompleted: handleHookCompleted,
@@ -204,7 +208,9 @@ export function useThreadEventHandlers({
         timestamp: Date.now(),
         source: inferredSource,
         label: method || "event",
-        payload: event,
+        // Keep input payloads, private URLs and verification challenges out of debug history.
+        payload: method === "mcpServer/elicitation/request" || method === "item/tool/requestUserInput"
+          ? { workspace_id: event.workspace_id } : event,
       });
     },
     [onDebug],
@@ -212,6 +218,8 @@ export function useThreadEventHandlers({
 
   const handlers = useMemo(
     () => ({
+      onServerRequestResolved: requests.resolve,
+      onRequestsInvalidated: requests.clear,
       onWorkspaceConnected,
       onApprovalRequest,
       onRequestUserInput,
@@ -245,6 +253,7 @@ export function useThreadEventHandlers({
       onTurnError,
     }),
     [
+      requests,
       onWorkspaceConnected,
       onApprovalRequest,
       onRequestUserInput,

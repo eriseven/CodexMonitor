@@ -72,12 +72,13 @@ where
     let connected_for_writer = Arc::clone(&connected);
     let connected_for_reader = Arc::clone(&connected);
 
+    let writer_app = app.clone();
     tokio::spawn(async move {
         while let Some(message) = out_rx.recv().await {
             if writer.write_all(message.as_bytes()).await.is_err()
                 || writer.write_all(b"\n").await.is_err()
             {
-                mark_disconnected(&pending_for_writer, &connected_for_writer).await;
+                mark_disconnected(&writer_app, &pending_for_writer, &connected_for_writer).await;
                 break;
             }
         }
@@ -112,7 +113,7 @@ async fn read_loop<R>(
         dispatch_incoming_line(&app, &pending, trimmed).await;
     }
 
-    mark_disconnected(&pending, &connected).await;
+    mark_disconnected(&app, &pending, &connected).await;
 }
 
 pub(crate) async fn dispatch_incoming_line(
@@ -146,11 +147,13 @@ pub(crate) async fn dispatch_incoming_line(
     }
 }
 
-pub(crate) async fn mark_disconnected(
-    pending: &Arc<Mutex<PendingMap>>,
-    connected: &Arc<AtomicBool>,
-) {
-    connected.store(false, Ordering::SeqCst);
+async fn mark_disconnected(app: &AppHandle, pending: &Mutex<PendingMap>, connected: &AtomicBool) {
+    if connected.swap(false, Ordering::SeqCst) {
+        let _ = app.emit(
+            "app-server-event",
+            serde_json::json!({ "workspace_id": "", "message": { "method": "codex/disconnected" } }),
+        );
+    }
     let mut pending = pending.lock().await;
     for (_, sender) in pending.drain() {
         let _ = sender.send(Err(DISCONNECTED_MESSAGE.to_string()));

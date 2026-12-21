@@ -43,6 +43,23 @@ async function mount(handlers: Handlers) {
 }
 
 describe("useAppServerEvents", () => {
+  it("routes resolved ids without coercion and rejects missing thread ids", async () => {
+    const onServerRequestResolved = vi.fn();
+    const { root } = await mount({ onServerRequestResolved });
+    for (const params of [
+      { threadId: "t", requestId: 0 },
+      { thread_id: "t", request_id: "0" },
+      { requestId: 0 },
+    ]) {
+      listener?.({ workspace_id: "w", message: { method: "serverRequest/resolved", params } });
+    }
+    expect(onServerRequestResolved.mock.calls).toEqual([
+      ["w", "t", 0],
+      ["w", "t", "0"],
+    ]);
+    act(() => root.unmount());
+  });
+
   it("routes app-server events to handlers", async () => {
     const handlers: Handlers = {
       onAppServerEvent: vi.fn(),
@@ -285,6 +302,7 @@ describe("useAppServerEvents", () => {
                 id: "confirm_path",
                 header: "Confirm",
                 question: "Proceed?",
+                isSecret: false,
                 options: [
                   { label: "Yes", description: "Continue." },
                   { label: "No", description: "Stop." },
@@ -307,6 +325,7 @@ describe("useAppServerEvents", () => {
             id: "confirm_path",
             header: "Confirm",
             question: "Proceed?",
+            isSecret: false,
             isOther: false,
             options: [
               { label: "Yes", description: "Continue." },
@@ -433,6 +452,7 @@ describe("useAppServerEvents", () => {
                 id: "q-1",
                 header: "",
                 question: "Choose",
+                is_secret: true,
                 options: [
                   { label: "", description: "" },
                   { label: "Yes", description: "" },
@@ -457,6 +477,7 @@ describe("useAppServerEvents", () => {
             id: "q-1",
             header: "",
             question: "Choose",
+            isSecret: true,
             isOther: false,
             options: [
               { label: "Yes", description: "" },

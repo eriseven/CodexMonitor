@@ -9,6 +9,8 @@ import {
   interruptTurn,
   listThreads,
   readThread,
+  respondToServerRequest,
+  respondToUserInputRequest,
   resumeThread,
   sendUserMessage as sendUserMessageService,
   setThreadName,
@@ -70,6 +72,155 @@ describe("useThreads UX integration", () => {
 
   afterEach(() => {
     nowSpy.mockRestore();
+  });
+
+  it("keeps file decisions independent of remembered commands", async () => {
+    const { result } = renderHook(() =>
+      useThreads({ activeWorkspace: workspace, onWorkspaceConnected: vi.fn() }),
+    );
+    const command = {
+      workspace_id: "ws-1",
+      request_id: 1,
+      method: "item/commandExecution/requestApproval",
+      params: { threadId: "t", command: "git status" },
+    };
+    act(() => handlers?.onApprovalRequest?.(command));
+    await act(async () => result.current.handleApprovalRemember(command, ["git", "status"]));
+    const file = { ...command, request_id: 2, method: "item/fileChange/requestApproval" };
+    act(() => handlers?.onApprovalRequest?.(file));
+    expect(result.current.approvals).toEqual([file]);
+    await act(async () => result.current.handleApprovalDecision(file, "decline"));
+    await act(async () => {
+      handlers?.onApprovalRequest?.({ ...command, request_id: 3 });
+      handlers?.onApprovalRequest?.({ ...command, request_id: 3 });
+    });
+    expect(vi.mocked(respondToServerRequest).mock.calls).toEqual([
+      ["ws-1", 1, "accept"],
+      ["ws-1", 2, "decline"],
+      ["ws-1", 3, "accept"],
+    ]);
+    expect(result.current.approvals).toEqual([]);
+  });
+
+  it("sends mixed answers once without storing secrets or logging IPC errors", async () => {
+    const onDebug = vi.fn();
+    const { result } = renderHook(() =>
+      useThreads({
+        activeWorkspace: workspace,
+        onWorkspaceConnected: vi.fn(),
+        onDebug,
+      }),
+    );
+    const secret = "fake-secret-sentinel-048";
+    const request = {
+      workspace_id: workspace.id,
+      request_id: 0,
+      params: {
+        thread_id: "t",
+        turn_id: "turn",
+        item_id: "item",
+        questions: [
+          { id: "password", question: "Password", header: "", isSecret: true },
+          { id: "name", question: "Name", header: "" },
+        ],
+      },
+    };
+    const response = { answers: { password: { answers: [secret] }, name: { answers: ["Alice"] } } };
+    act(() => {
+      result.current.setActiveThreadId("t");
+      handlers?.onRequestUserInput?.(request);
+    });
+    handlers?.onAppServerEvent?.({
+      workspace_id: workspace.id,
+      message: {
+        method: "item/tool/requestUserInput",
+        id: 0,
+        params: { ...request.params, ...response },
+      },
+    });
+    const send = vi.mocked(respondToUserInputRequest);
+    send.mockRejectedValueOnce(new Error(secret));
+    await act(async () => {
+      await Promise.all([1, 2].map(() => result.current.handleUserInputSubmit(request, response)));
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(result.current.userInputRequests[0]?.failed).toBe(true);
+    await act(async () =>
+      result.current.handleUserInputSubmit(result.current.userInputRequests[0], response),
+    );
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledWith(workspace.id, 0, response.answers);
+    expect(result.current.userInputRequests).toHaveLength(0);
+    expect(JSON.stringify(result.current.activeItems)).toContain("Alice");
+    expect(JSON.stringify([result.current, onDebug.mock.calls, localStorage])).not.toContain(
+      secret,
+    );
+  });
+
+  it("scopes requests, retries failures and ignores late completions", async () => {
+    const { result, rerender } = renderHook(
+      (connected) =>
+        useThreads({ activeWorkspace: { ...workspace, connected }, onWorkspaceConnected: vi.fn() }),
+      { initialProps: true },
+    );
+    const entry = { access: "write", path: { type: "path", path: "/tmp/example" } };
+    const request = {
+      workspace_id: "ws-1",
+      request_id: 0,
+      method: "item/permissions/requestApproval",
+      params: {
+        threadId: "t",
+        permissions: {
+          fileSystem: { entries: [entry], read: null, write: ["/tmp/other"] },
+          extra: true,
+        },
+      },
+    };
+    const other = { ...request, workspace_id: "ws-2" };
+    const input = {
+      workspace_id: "ws-1",
+      request_id: "0",
+      params: { thread_id: "t", turn_id: "turn", item_id: "i", questions: [] },
+    };
+    act(() => {
+      [request, request, other].forEach((r) => handlers?.onApprovalRequest?.(r));
+      handlers?.onRequestUserInput?.(input);
+      handlers?.onServerRequestResolved?.("ws-1", "wrong", 0);
+    });
+    expect(result.current.approvals).toHaveLength(2);
+    const send = vi.mocked(respondToServerRequest);
+    let finish!: () => void;
+    send.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    await act(async () => {
+      void result.current.handleApprovalDecision(request, "accept");
+      await result.current.handleApprovalDecision(request, "decline");
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith("ws-1", 0, {
+      scope: "turn",
+      permissions: { fileSystem: { entries: [entry], read: null, write: null } },
+    });
+    act(() => {
+      handlers?.onServerRequestResolved?.("ws-1", "t", 0);
+      handlers?.onApprovalRequest?.(request);
+    });
+    expect(result.current.approvals).toEqual([other]);
+    expect(result.current.userInputRequests).toEqual([input]);
+    await act(async () => finish());
+    send.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => result.current.handleApprovalDecision(other, "decline"));
+    expect(result.current.approvals).toHaveLength(1);
+    await act(async () =>
+      result.current.handleApprovalDecision(result.current.approvals[0], "decline"),
+    );
+    expect(send).toHaveBeenLastCalledWith("ws-2", 0, { scope: "turn", permissions: {} });
+    expect(result.current.approvals).toHaveLength(0);
+    rerender(false);
+    expect(result.current.userInputRequests).toHaveLength(0);
   });
 
   it("resumes selected threads when no local items exist", async () => {
@@ -827,6 +978,7 @@ describe("useThreads UX integration", () => {
       const status = threadId ? threads.threadStatusById[threadId] : undefined;
       const queued = useQueuedSend({
         activeThreadId: threadId,
+        queueFlushPaused: threads.userInputRequests.some(r => r.params.thread_id === threadId),
         activeTurnId: threadId ? threads.activeTurnIdByThread[threadId] ?? null : null,
         isProcessing: status?.isProcessing ?? false,
         isReviewing: status?.isReviewing ?? false,
@@ -898,6 +1050,11 @@ describe("useThreads UX integration", () => {
       handlers?.onTurnCompleted?.("ws-1", "thread-1", "turn-1");
     });
 
+    expect(sendUserMessageService).toHaveBeenCalledTimes(1);
+    act(() => {
+      handlers?.onServerRequestResolved?.("ws-1", "thread-1", "request-1");
+    });
+    expect(result.current.threads.userInputRequests).toEqual([]);
     await waitFor(() => {
       expect(sendUserMessageService).toHaveBeenCalledTimes(2);
     });
@@ -989,7 +1146,76 @@ describe("useThreads UX integration", () => {
     expect(sendUserMessageService).not.toHaveBeenCalled();
   });
 
+  it.each(["create", "review", "reject", "mismatch", "failed turn"])(
+    "keeps the parent usable when detached review fails (%s)",
+    async (failure) => {
+      vi.mocked(startThread).mockResolvedValueOnce(
+        failure === "create"
+          ? { error: { message: "failed" } }
+          : { result: { thread: { id: "child" } } },
+      );
+      if (failure === "reject") vi.mocked(startReview).mockRejectedValueOnce(new Error("failed"));
+      else if (failure === "failed turn")
+        vi.mocked(startReview).mockResolvedValueOnce({
+          result: {
+            reviewThreadId: "child",
+            turn: { status: "failed", error: { message: "failed" } },
+          },
+        });
+      else
+        vi.mocked(startReview).mockResolvedValue(
+          failure === "mismatch"
+            ? { result: { reviewThreadId: "parent" } }
+            : { error: { message: "failed" } },
+        );
+      const { result } = renderHook(() =>
+        useThreads({
+          activeWorkspace: workspace,
+          onWorkspaceConnected: vi.fn(),
+          reviewDeliveryMode: "detached",
+        }),
+      );
+      act(() => result.current.setActiveThreadId("parent"));
+      await act(async () => result.current.startReview("/review check"));
+      expect(result.current.activeThreadId).toBe("parent");
+      expect(startReview).toHaveBeenCalledTimes(failure === "create" ? 0 : 1);
+      expect(result.current.threadParentById.child).toBeUndefined();
+      expect(JSON.stringify(result.current.activeItems)).not.toContain("Detached review started");
+      expect(JSON.stringify(result.current.activeItems)).toContain("Review failed");
+      expect(result.current.threadStatusById.parent?.isReviewing).toBeFalsy();
+      expect(result.current.threadStatusById.child?.isProcessing).toBeFalsy();
+      expect(archiveThread).not.toHaveBeenCalled();
+    },
+  );
+
+  it("posts notices in order when the child exits before review/start returns", async () => {
+    vi.mocked(startThread).mockResolvedValueOnce({ result: { thread: { id: "child" } } });
+    vi.mocked(startReview).mockImplementationOnce(async () => {
+      handlers?.onItemCompleted?.("ws-1", "child", { id: "exit", type: "exitedReviewMode" });
+      return { result: { reviewThreadId: "child" } };
+    });
+    const { result } = renderHook(() =>
+      useThreads({
+        activeWorkspace: workspace,
+        onWorkspaceConnected: vi.fn(),
+        reviewDeliveryMode: "detached",
+      }),
+    );
+    act(() => result.current.setActiveThreadId("parent"));
+    await act(async () => result.current.startReview("/review check"));
+    expect(startThread).toHaveBeenCalledWith("ws-1");
+    expect(vi.mocked(startThread).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(startReview).mock.invocationCallOrder[0],
+    );
+    expect(result.current.activeThreadId).toBe("parent");
+    expect(JSON.stringify(result.current.activeItems)).toMatch(
+      /Detached review started.*Detached review completed/,
+    );
+    expect(result.current.threadStatusById.child?.isReviewing).toBe(false);
+  });
+
   it("links detached review thread to its parent", async () => {
+    vi.mocked(startThread).mockResolvedValueOnce({ result: { thread: { id: "thread-review-1" } } });
     vi.mocked(startReview).mockResolvedValue({
       result: { reviewThreadId: "thread-review-1" },
     });
@@ -1013,9 +1239,9 @@ describe("useThreads UX integration", () => {
     await waitFor(() => {
       expect(vi.mocked(startReview)).toHaveBeenCalledWith(
         "ws-1",
-        "thread-parent",
-        expect.any(Object),
-        "detached",
+        "thread-review-1",
+        { type: "custom", instructions: "check this" },
+        "inline",
       );
     });
 
@@ -1023,6 +1249,7 @@ describe("useThreads UX integration", () => {
   });
 
   it("keeps detached collab review threads under the original parent", async () => {
+    vi.mocked(startThread).mockResolvedValueOnce({ result: { thread: { id: "thread-review-1" } } });
     vi.mocked(startReview).mockResolvedValue({
       result: { reviewThreadId: "thread-review-1" },
     });
@@ -1481,6 +1708,7 @@ describe("useThreads UX integration", () => {
   });
 
   it("does not archive detached review children when parent archived", async () => {
+    vi.mocked(startThread).mockResolvedValueOnce({ result: { thread: { id: "thread-review-1" } } });
     vi.mocked(startReview).mockResolvedValue({
       result: { reviewThreadId: "thread-review-1" },
     });
@@ -1531,6 +1759,7 @@ describe("useThreads UX integration", () => {
   });
 
   it("archives subagent descendants spawned from detached review threads when parent archived", async () => {
+    vi.mocked(startThread).mockResolvedValueOnce({ result: { thread: { id: "thread-review-1" } } });
     vi.mocked(startReview).mockResolvedValue({
       result: { reviewThreadId: "thread-review-1" },
     });
@@ -1586,6 +1815,7 @@ describe("useThreads UX integration", () => {
   });
 
   it("keeps parent unlocked and pings parent when detached child exits", async () => {
+    vi.mocked(startThread).mockResolvedValueOnce({ result: { thread: { id: "thread-review-1" } } });
     vi.mocked(startReview).mockResolvedValue({
       result: { reviewThreadId: "thread-review-1" },
     });
@@ -1639,6 +1869,7 @@ describe("useThreads UX integration", () => {
   });
 
   it("preserves parent turn state when detached child exits", async () => {
+    vi.mocked(startThread).mockResolvedValueOnce({ result: { thread: { id: "thread-review-1" } } });
     vi.mocked(startReview).mockResolvedValue({
       result: { reviewThreadId: "thread-review-1" },
     });
@@ -1687,6 +1918,7 @@ describe("useThreads UX integration", () => {
   });
 
   it("does not stack detached completion messages when exit is emitted multiple times", async () => {
+    vi.mocked(startThread).mockResolvedValueOnce({ result: { thread: { id: "thread-review-1" } } });
     vi.mocked(startReview).mockResolvedValue({
       result: { reviewThreadId: "thread-review-1" },
     });
@@ -1768,6 +2000,7 @@ describe("useThreads UX integration", () => {
   });
 
   it("restores detached review parent links after relaunch", async () => {
+    vi.mocked(startThread).mockResolvedValueOnce({ result: { thread: { id: "thread-review-1" } } });
     vi.mocked(startReview).mockResolvedValue({
       result: { reviewThreadId: "thread-review-1" },
     });
@@ -1862,6 +2095,7 @@ describe("useThreads UX integration", () => {
       );
     });
 
+    expect(startThread).not.toHaveBeenCalled();
     expect(result.current.threadParentById["thread-parent"]).toBeUndefined();
     expect(localStorage.getItem(STORAGE_KEY_DETACHED_REVIEW_LINKS)).toBeNull();
   });

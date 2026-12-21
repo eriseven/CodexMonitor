@@ -617,9 +617,9 @@ export const UserInputRow = memo(function UserInputRow({
   const first = item.questions[0];
   const previewQuestion =
     first?.question?.trim() || first?.header?.trim() || "Input requested";
-  const firstAnswer = first?.answers[0]?.trim() || "No answer provided";
+  const firstAnswer = first?.isSecret ? "Answer hidden" : first?.answers[0]?.trim() || "No answer provided";
   const previewAnswer =
-    first && first.answers.length > 1
+    first && !first.isSecret && first.answers.length > 1
       ? `${firstAnswer} +${first.answers.length - 1}`
       : firstAnswer;
   const extraQuestions = Math.max(0, item.questions.length - 1);
@@ -657,7 +657,9 @@ export const UserInputRow = memo(function UserInputRow({
                   className="user-input-inline-entry"
                 >
                   <div className="user-input-inline-question">{title}</div>
-                  {question.answers.length > 0 ? (
+                  {question.isSecret ? (
+                    <div className="user-input-inline-empty-answer">Answer hidden</div>
+                  ) : question.answers.length > 0 ? (
                     <div className="user-input-inline-answers">
                       {question.answers.map((answer, answerIndex) => (
                         <div

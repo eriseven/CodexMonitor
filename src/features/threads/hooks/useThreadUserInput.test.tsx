@@ -2,6 +2,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { respondToUserInputRequest } from "@services/tauri";
+import { createServerRequests } from "./serverRequests";
 import { useThreadUserInput } from "./useThreadUserInput";
 
 vi.mock("@services/tauri", () => ({
@@ -11,7 +12,8 @@ vi.mock("@services/tauri", () => ({
 describe("useThreadUserInput", () => {
   it("submits request-user-input answers and appends an answered item", async () => {
     const dispatch = vi.fn();
-    const { result } = renderHook(() => useThreadUserInput({ dispatch }));
+    const requests = createServerRequests(dispatch);
+    const { result } = renderHook(() => useThreadUserInput({ dispatch, requests }));
     const request = {
       workspace_id: "ws-1",
       request_id: "req-7",
@@ -32,6 +34,7 @@ describe("useThreadUserInput", () => {
         ],
       },
     };
+    requests.register(request);
     const response = {
       answers: {
         "q-choice": { answers: ["A", "user_note: with details"] },
@@ -42,11 +45,7 @@ describe("useThreadUserInput", () => {
       await result.current.handleUserInputSubmit(request, response);
     });
 
-    expect(respondToUserInputRequest).toHaveBeenCalledWith(
-      "ws-1",
-      "req-7",
-      response.answers,
-    );
+    expect(respondToUserInputRequest).toHaveBeenCalledWith("ws-1", "req-7", response.answers);
     expect(dispatch).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({

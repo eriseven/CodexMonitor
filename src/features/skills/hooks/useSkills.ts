@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { DebugEntry, SkillOption, WorkspaceInfo } from "../../../types";
-import { getSkillsList } from "../../../services/tauri";
-import { subscribeAppServerEvents } from "../../../services/events";
-import { isSkillsUpdateAvailableEvent } from "../../../utils/appServerEvents";
+import type { DebugEntry, SkillOption, WorkspaceInfo } from "@/types";
+import { normalizeRootPath } from "@threads/utils/threadNormalize";
+import { getSkillsList } from "@services/tauri";
+import { subscribeAppServerEvents } from "@services/events";
+import { isSkillsUpdateAvailableEvent } from "@utils/appServerEvents";
 
 type UseSkillsOptions = {
   activeWorkspace: WorkspaceInfo | null;
@@ -10,22 +11,20 @@ type UseSkillsOptions = {
 };
 
 export function useSkills({ activeWorkspace, onDebug }: UseSkillsOptions) {
-  const [skills, setSkills] = useState<SkillOption[]>([]);
-  const lastFetchedWorkspaceId = useRef<string | null>(null);
-  const inFlight = useRef(false);
-
-  const workspaceId = activeWorkspace?.id ?? null;
+  const workspaceId = activeWorkspace?.id;
+  const path = activeWorkspace?.path;
   const isConnected = Boolean(activeWorkspace?.connected);
+  const [snapshot, setSnapshot] = useState<{ key: string; skills: SkillOption[] } | null>(null);
+  const key = JSON.stringify([workspaceId, path]);
+  const latestRequest = useRef<symbol | null>(null);
+  const debug = useRef(onDebug);
+  debug.current = onDebug;
 
   const refreshSkills = useCallback(async () => {
-    if (!workspaceId || !isConnected) {
-      return;
-    }
-    if (inFlight.current) {
-      return;
-    }
-    inFlight.current = true;
-    onDebug?.({
+    if (!workspaceId || !path || !isConnected) return;
+    const token = Symbol();
+    latestRequest.current = token;
+    debug.current?.({
       id: `${Date.now()}-client-skills-list`,
       timestamp: Date.now(),
       source: "client",
@@ -34,49 +33,61 @@ export function useSkills({ activeWorkspace, onDebug }: UseSkillsOptions) {
     });
     try {
       const response = await getSkillsList(workspaceId);
-      onDebug?.({
+      if (token !== latestRequest.current) return;
+      if (response.error) throw new Error(response.error.message ?? "Skills query failed");
+      debug.current?.({
         id: `${Date.now()}-server-skills-list`,
         timestamp: Date.now(),
         source: "server",
         label: "skills/list response",
         payload: response,
       });
-      const dataBuckets = response.result?.data ?? response.data ?? [];
-      const rawSkills =
-        response.result?.skills ??
-        response.skills ??
-        (Array.isArray(dataBuckets)
-          ? dataBuckets.flatMap((bucket: any) => bucket?.skills ?? [])
-          : []);
-      const data: SkillOption[] = rawSkills.map((item: any) => ({
-        name: String(item.name ?? ""),
-        path: String(item.path ?? ""),
-        description: item.description ? String(item.description) : undefined,
-      }));
-      setSkills(data);
-      lastFetchedWorkspaceId.current = workspaceId;
+      const payload = response.result ?? response;
+      const bucket = Array.isArray(payload.data)
+        ? payload.data.find(
+            (entry: { cwd?: string }) =>
+              typeof entry?.cwd === "string" &&
+              normalizeRootPath(entry.cwd) === normalizeRootPath(path),
+          )
+        : payload;
+      if (bucket?.errors?.length) {
+        debug.current?.({
+          id: `${Date.now()}-skills-scan-error`,
+          timestamp: Date.now(),
+          source: "error",
+          label: "skills/list scan errors",
+          payload: bucket.errors,
+        });
+      }
+      const rawSkills: Partial<SkillOption>[] = Array.isArray(bucket?.skills) ? bucket.skills : [];
+      const skills = rawSkills
+        .filter((item) => item?.name)
+        .map((item) => ({
+          name: String(item.name),
+          path: String(item.path ?? ""),
+          description: item.description ? String(item.description) : undefined,
+        }));
+      setSnapshot({ key, skills });
     } catch (error) {
-      onDebug?.({
+      if (token !== latestRequest.current) return;
+      setSnapshot(null);
+      debug.current?.({
         id: `${Date.now()}-client-skills-list-error`,
         timestamp: Date.now(),
         source: "error",
         label: "skills/list error",
         payload: error instanceof Error ? error.message : String(error),
       });
-    } finally {
-      inFlight.current = false;
     }
-  }, [isConnected, onDebug, workspaceId]);
+  }, [isConnected, key, path, workspaceId]);
 
   useEffect(() => {
-    if (!workspaceId || !isConnected) {
-      return;
-    }
-    if (lastFetchedWorkspaceId.current === workspaceId && skills.length > 0) {
-      return;
-    }
-    refreshSkills();
-  }, [isConnected, refreshSkills, skills.length, workspaceId]);
+    setSnapshot(null);
+    void refreshSkills();
+    return () => {
+      latestRequest.current = null;
+    };
+  }, [refreshSkills]);
 
   useEffect(() => {
     if (!workspaceId || !isConnected) {
@@ -84,14 +95,14 @@ export function useSkills({ activeWorkspace, onDebug }: UseSkillsOptions) {
     }
 
     return subscribeAppServerEvents((event) => {
-      if (event.workspace_id !== workspaceId) {
+      if (event.workspace_id && event.workspace_id !== workspaceId) {
         return;
       }
       if (!isSkillsUpdateAvailableEvent(event)) {
         return;
       }
 
-      onDebug?.({
+      debug.current?.({
         id: `${Date.now()}-server-skills-update-available`,
         timestamp: Date.now(),
         source: "server",
@@ -100,11 +111,11 @@ export function useSkills({ activeWorkspace, onDebug }: UseSkillsOptions) {
       });
       void refreshSkills();
     });
-  }, [isConnected, onDebug, refreshSkills, workspaceId]);
+  }, [isConnected, refreshSkills, workspaceId]);
 
   const skillOptions = useMemo(
-    () => skills.filter((skill) => skill.name),
-    [skills],
+    () => (isConnected && snapshot?.key === key ? snapshot.skills : []),
+    [isConnected, key, snapshot],
   );
 
   return {

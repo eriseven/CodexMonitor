@@ -19,11 +19,11 @@ function truncateText(text: string, maxLength: number): string {
 }
 
 function buildApprovalKey(workspaceId: string, requestId: string | number) {
-  return `${workspaceId}:${requestId}`;
+  return JSON.stringify([workspaceId, requestId]);
 }
 
 function buildUserInputKey(workspaceId: string, requestId: string | number) {
-  return `${workspaceId}:${requestId}`;
+  return JSON.stringify([workspaceId, requestId]);
 }
 
 function buildPlanKey(workspaceId: string, threadId: string, itemId: string) {

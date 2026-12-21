@@ -1,3 +1,6 @@
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { safeElicitationUrl, type McpReply } from "@utils/mcpElicitation";
+import type { PermissionResult } from "@utils/permissionApproval";
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type { Options as NotificationOptions } from "@tauri-apps/plugin-notification";
@@ -524,15 +527,21 @@ export async function startReview(
   return invoke("start_review", payload);
 }
 
+export async function openMcpUrl(value: string) {
+  const url = safeElicitationUrl(value);
+  if (!url) throw new Error("Invalid MCP URL");
+  await openUrl(url);
+}
+
 export async function respondToServerRequest(
   workspaceId: string,
   requestId: number | string,
-  decision: "accept" | "decline",
+  response: "accept" | "decline" | PermissionResult | McpReply,
 ) {
   return invoke("respond_to_server_request", {
     workspaceId,
     requestId,
-    result: { decision },
+    result: typeof response === "string" ? { decision: response } : response,
   });
 }
 

@@ -1,21 +1,12 @@
-# App-Server Events Reference (Codex `19702e190ebf16f789617ca5f16bfc373c238fe7`)
+# App-Server Events Reference (Codex 0.179.0, `def35dcf1e9d26e96d542cbe87d9db15d088cb6b`)
 
-This document helps agents quickly answer:
-- Which app-server events CodexMonitor supports right now.
-- Which app-server requests CodexMonitor sends right now.
-- Where to look in CodexMonitor to add support.
-- Where to look in `../Codex` to compare event lists and find emitters.
+The protocol baseline is [Codex CLI 0.179.0](https://github.com/openai/codex/releases/tag/rust-v0.179.0).
+The inventories include experimental and legacy methods exported by this CLI.
+A routed method indicates that the client handles the event or request. Individual
+schema extensions may have narrower support, as described below.
 
-When updating this document:
-1. Fetch latest refs with `git -C ../Codex fetch --all --prune`.
-2. Update the Codex hash in the title using `git -C ../Codex rev-parse origin/main`.
-3. Compare Codex events vs CodexMonitor routing.
-4. Compare Codex client request methods vs CodexMonitor outgoing request methods.
-5. Compare Codex server request methods vs CodexMonitor inbound request handling.
-6. Update supported and missing lists below.
-
-Related project skill:
-- `.codex/skills/app-server-events-sync/SKILL.md`
+Use `.codex/skills/app-server-events-sync/SKILL.md` and the comparison workflow
+below when changing the protocol baseline.
 
 ## Where To Look In CodexMonitor
 
@@ -33,6 +24,9 @@ Thread/turn/item handlers:
 - `src/features/threads/hooks/useThreadItemEvents.ts`
 - `src/features/threads/hooks/useThreadApprovalEvents.ts`
 - `src/features/threads/hooks/useThreadUserInputEvents.ts`
+- `src/features/threads/hooks/serverRequests.ts`
+- `src/utils/permissionApproval.ts` and `src/utils/mcpElicitation.ts`
+- `src/features/app/components/ApprovalToasts.tsx`, `RequestUserInputMessage.tsx` and `McpElicitationForm.tsx`
 - `src/features/skills/hooks/useSkills.ts`
 
 State updates:
@@ -50,12 +44,7 @@ Primary outgoing request layer:
 - `src-tauri/src/codex/mod.rs`
 - `src-tauri/src/bin/codex_monitor_daemon.rs`
 
-## Supported Notifications (Codex v2)
-
-These are the current Codex v2 `ServerNotification` methods that CodexMonitor
-supports in `src/utils/appServerEvents.ts` (`SUPPORTED_APP_SERVER_METHODS`) and
-then either routes in `useAppServerEvents.ts` or handles in feature-specific
-subscriptions.
+## Supported Notifications
 
 - `account/login/completed`
 - `account/rateLimits/updated`
@@ -74,6 +63,8 @@ subscriptions.
 - `item/reasoning/summaryTextDelta`
 - `item/reasoning/textDelta`
 - `item/started`
+- `serverRequest/resolved`
+- `skills/changed`
 - `thread/archived`
 - `thread/closed`
 - `thread/name/updated`
@@ -86,21 +77,34 @@ subscriptions.
 - `turn/plan/updated`
 - `turn/started`
 
-## Additional Stream Methods Handled In CodexMonitor
+## Additional Stream Methods
 
-These arrive on the same frontend event stream but are not Codex v2
-`ServerNotification` methods:
+- `codex/backgroundThread` hides internal background threads.
+- `codex/connected` identifies a connected workspace.
+- `codex/disconnected` clears pending requests on process exit. A lost remote connection clears requests across the connection.
+- `codex/event/skills_update_available` is the legacy workspace-scoped skill refresh signal.
 
-- approval requests ending in `requestApproval`, including
-  `item/commandExecution/requestApproval`,
-  `item/fileChange/requestApproval`, and
-  `item/permissions/requestApproval`, via suffix match in
-  `isApprovalRequestMethod(method)`
-- `item/tool/requestUserInput` (a Codex v2 server request, not a notification)
-- `codex/backgroundThread` (CodexMonitor synthetic bridge event)
-- `codex/connected` (CodexMonitor synthetic bridge event)
-- `codex/event/skills_update_available` (handled via
-  `isSkillsUpdateAvailableEvent(...)` in `useSkills.ts`)
+## Interaction and request lifecycle
+
+`src/features/threads/hooks/serverRequests.ts` tracks live requests by workspace
+and typed ID. An ID of `0` is distinct from `"0"`. A matching
+`serverRequest/resolved` also requires the same thread. It clears the UI even
+when another client supplied the response. A local send can be retried on
+failure. An in-flight duplicate or late completion cannot submit again or
+remove a replacement request. Thread closure, matching turn completion and
+workspace disconnect clear stale prompts. Standalone MCP requests can have a
+null turn ID. The composer uses the live input queue for its existing pause
+setting.
+
+Both Tauri and the daemon forward `respond_to_server_request` with
+`workspaceId`, `requestId` and `result`. The shared Rust layer writes
+`{ id, result }` to app-server.
+
+- Command and file approvals use `{ decision }`. Only command approvals use remembered command prefixes.
+- Permission approval displays the requested network and file access. Explicit consent grants the displayed profile for one turn. File entries take precedence over legacy read/write arrays. The client preserves deny rules and offers only decline for unsupported profiles. Decline sends `{"permissions":{},"scope":"turn"}`. The global Enter shortcut cannot grant permissions.
+- User input uses `{ answers }`. Questions marked `isSecret` or `is_secret` have masked inputs. Their answers are cleared on submit and excluded from conversation entries and debug output. Retrying requires re-entering secret answers.
+- MCP form and URL requests use the same thread input queue. Replies contain `action`, `content` and `_meta`. Form acceptance returns a typed object. URL acceptance, decline and cancel send null content. Client metadata is null. Only an explicit click opens an HTTP(S) URL. Confirmation is a separate action.
+- MCP forms support strings, numbers, integers, booleans, single-select string enums, required fields, length bounds and numeric ranges. Unsupported constraints, nested schemas, arrays and proprietary verification modes show an explanation with decline and cancel actions. The client does not send partial forms.
 
 ## Conversation Compaction Signals (Codex v2)
 
@@ -113,213 +117,131 @@ CodexMonitor status:
 
 - It routes `item/started` and `item/completed`, so the preferred signal reaches the frontend event layer.
 - It renders/stores `contextCompaction` items via the normal item lifecycle.
-- It no longer routes deprecated `thread/compacted`.
+- It ignores deprecated `thread/compacted`.
 
-## Missing Events (Codex v2 Notifications)
+## Missing Events
 
-Compared against Codex app-server protocol v2 notifications, the following
-events are currently not routed:
+| Group | Methods |
+| --- | --- |
+| Other | `configWarning`, `deprecationNotice`, `guardianWarning`, `warning` |
+| account | `account/gatewayOAuth/changed` |
+| autoApprovalReview | `autoApprovalReview/strictReviewRequired` |
+| command | `command/exec/outputDelta` |
+| externalAgentConfig | `externalAgentConfig/import/completed`, `externalAgentConfig/import/progress` |
+| fs | `fs/changed` |
+| fuzzyFileSearch | `fuzzyFileSearch/sessionCompleted`, `fuzzyFileSearch/sessionUpdated` |
+| item | `item/autoApprovalReview/completed`, `item/autoApprovalReview/started`, `item/fileChange/patchUpdated`, `item/mcpToolCall/progress` |
+| mcpServer | `mcpServer/event/stream/notification`, `mcpServer/oauthLogin/completed`, `mcpServer/startupStatus/updated` |
+| model | `model/rerouted`, `model/safetyBuffering/updated`, `model/verification` |
+| modelProvider | `modelProvider/authRecoveryCompleted`, `modelProvider/authRecoveryStarted` |
+| process | `process/exited`, `process/outputDelta` |
+| project | `project/changed` |
+| rawResponse | `rawResponse/completed` |
+| rawResponseItem | `rawResponseItem/completed` |
+| remoteControl | `remoteControl/status/changed` |
+| thread | `thread/attachment/updated`, `thread/compacted`, `thread/deleted`, `thread/environment/connected`, `thread/environment/disconnected`, `thread/goal/cleared`, `thread/goal/updated`, `thread/prediction/updated`, `thread/project/updated`, `thread/queue/changed`, `thread/readState/changed`, `thread/realtime/closed`, `thread/realtime/error`, `thread/realtime/item/completed`, `thread/realtime/item/started`, `thread/realtime/item/transcript/delta`, `thread/realtime/itemAdded`, `thread/realtime/outputAudio/delta`, `thread/realtime/sdp`, `thread/realtime/started`, `thread/realtime/transcript/delta`, `thread/realtime/transcript/done`, `thread/reverted`, `thread/sample/textDelta`, `thread/search/partial`, `thread/section/changed`, `thread/settings/updated` |
+| turn | `turn/moderationMetadata` |
+| windows | `windows/worldWritableWarning` |
+| windowsSandbox | `windowsSandbox/setupCompleted` |
 
-- `configWarning`
-- `command/exec/outputDelta`
-- `deprecationNotice`
-- `fuzzyFileSearch/sessionCompleted`
-- `fuzzyFileSearch/sessionUpdated`
-- `item/mcpToolCall/progress`
-- `item/autoApprovalReview/completed`
-- `item/autoApprovalReview/started`
-- `mcpServer/oauthLogin/completed`
-- `mcpServer/startupStatus/updated`
-- `model/rerouted`
-- `rawResponseItem/completed`
-- `serverRequest/resolved`
-- `skills/changed`
-- `thread/compacted` (deprecated; intentionally not routed)
-- `thread/realtime/closed`
-- `thread/realtime/error`
-- `thread/realtime/itemAdded`
-- `thread/realtime/outputAudio/delta`
-- `thread/realtime/started`
-- `thread/realtime/transcriptUpdated`
-- `windows/worldWritableWarning`
-- `windowsSandbox/setupCompleted`
+## Supported Requests (CodexMonitor to app-server)
 
-## Supported Requests (CodexMonitor -> App-Server, v2)
-
-These are v2 request methods CodexMonitor currently sends to Codex app-server:
-
-- `thread/start`
-- `thread/resume`
-- `thread/fork`
-- `thread/list`
-- `thread/archive`
-- `thread/compact/start`
-- `thread/name/set`
-- `turn/start`
-- `turn/steer` (used for explicit steer follow-ups while a turn is active)
-- `turn/interrupt`
-- `review/start`
-- `model/list`
-- `experimentalFeature/list`
-- `collaborationMode/list`
-- `mcpServerStatus/list`
-- `account/login/start`
 - `account/login/cancel`
+- `account/login/start`
 - `account/rateLimits/read`
 - `account/read`
-- `skills/list`
 - `app/list`
-
-Notes:
-- `turn/start` now forwards the optional `serviceTier` override (`"fast"` for `/fast`, `null` for default/off) alongside `model`, `effort`, and `collaborationMode`.
-
-## Missing Client Requests (Codex v2 ClientRequest Methods)
-
-Compared against Codex v2 request methods, CodexMonitor currently does not send:
-
-- `account/logout`
-- `command/exec`
-- `command/exec/resize`
-- `command/exec/terminate`
-- `command/exec/write`
-- `config/batchWrite`
-- `config/mcpServer/reload`
-- `config/read`
-- `config/value/write`
-- `configRequirements/read`
-- `externalAgentConfig/detect`
-- `externalAgentConfig/import`
-- `feedback/upload`
-- `fs/copy`
-- `fs/createDirectory`
-- `fs/getMetadata`
-- `fs/readDirectory`
-- `fs/readFile`
-- `fs/remove`
-- `fs/writeFile`
-- `fuzzyFileSearch/sessionStart`
-- `fuzzyFileSearch/sessionStop`
-- `fuzzyFileSearch/sessionUpdate`
-- `mcpServer/oauth/login`
-- `mock/experimentalMethod`
-- `plugin/install`
-- `plugin/list`
-- `plugin/read`
-- `plugin/uninstall`
-- `skills/config/write`
-- `thread/backgroundTerminals/clean`
-- `thread/decrement_elicitation`
-- `thread/increment_elicitation`
-- `thread/loaded/list`
-- `thread/metadata/update`
+- `collaborationMode/list`
+- `experimentalFeature/list`
+- `initialize`
+- `mcpServerStatus/list`
+- `model/list`
+- `review/start`
+- `skills/list`
+- `thread/archive`
+- `thread/compact/start`
+- `thread/fork`
+- `thread/list`
+- `thread/name/set`
 - `thread/read`
-- `thread/realtime/appendAudio`
-- `thread/realtime/appendText`
-- `thread/realtime/start`
-- `thread/realtime/stop`
-- `thread/rollback`
-- `thread/shellCommand`
-- `thread/unarchive`
-- `thread/unsubscribe`
-- `windowsSandbox/setupStart`
+- `thread/resume`
+- `thread/start`
+- `turn/interrupt`
+- `turn/start`
+- `turn/steer`
 
-## Server Requests (App-Server -> CodexMonitor, v2)
+- `initialize` negotiates `experimentalApi`. The client follows with the `initialized` notification.
+- `account/read` sends `{}`. An explicit null account overrides cached login data. A missing session or an RPC error can use the local account fallback.
+- `skills/list` sends `cwds: [workspacePath]` and `forceReload: true`. The UI selects the matching normalized cwd and ignores superseded responses. The backend broadcasts unscoped `skills/changed` notifications to all workspaces sharing the process.
+- Inline review sends `review/start` on the selected thread. Detached review starts an inactive thread in the same workspace and sends `review/start` with `delivery: "inline"` there. Parent linking, titles and start/exit notices are handled in the client.
+- `turn/start` forwards the optional `serviceTier` override (`"fast"` or `null`) alongside `model`, `effort` and `collaborationMode`.
 
-Supported server requests:
+## Missing Client Requests
+
+| Group | Methods |
+| --- | --- |
+| Other | `fuzzyFileSearch`, `getAuthStatus`, `getConversationSummary`, `gitDiffToRemote` |
+| account | `account/bedrock/checkGovCloudRequirements`, `account/bedrock/discover`, `account/bedrock/setup`, `account/gatewayOAuth/cancel`, `account/gatewayOAuth/login`, `account/gatewayOAuth/read`, `account/gcp/setup`, `account/logout`, `account/rateLimitResetCredit/consume`, `account/securitySetup/read`, `account/sendAddCreditsNudgeEmail`, `account/usage/read`, `account/voiceSettings/read`, `account/voiceSettings/write`, `account/workspaceMessages/read` |
+| accountSession | `accountSession/add`, `accountSession/list`, `accountSession/switch` |
+| app | `app/installed`, `app/read` |
+| command | `command/exec`, `command/exec/resize`, `command/exec/terminate`, `command/exec/write` |
+| config | `config/batchWrite`, `config/mcpServer/reload`, `config/read`, `config/value/write` |
+| configRequirements | `configRequirements/read` |
+| environment | `environment/add`, `environment/info`, `environment/status` |
+| experimentalFeature | `experimentalFeature/enablement/set` |
+| externalAgentConfig | `externalAgentConfig/detect`, `externalAgentConfig/import`, `externalAgentConfig/import/readHistories`, `externalAgentConfig/import/recordHistory` |
+| feedback | `feedback/save`, `feedback/upload` |
+| fs | `fs/copy`, `fs/createDirectory`, `fs/createUniqueDirectory`, `fs/getMetadata`, `fs/readDirectory`, `fs/readFile`, `fs/remove`, `fs/unwatch`, `fs/watch`, `fs/writeFile` |
+| fuzzyFileSearch | `fuzzyFileSearch/sessionStart`, `fuzzyFileSearch/sessionStop`, `fuzzyFileSearch/sessionUpdate` |
+| hooks | `hooks/list` |
+| marketplace | `marketplace/add`, `marketplace/remove`, `marketplace/upgrade` |
+| mcpServer | `mcpServer/event/stream/start`, `mcpServer/event/stream/stop`, `mcpServer/oauth/login`, `mcpServer/resource/read`, `mcpServer/tool/call` |
+| memory | `memory/reset`, `memory/status` |
+| mock | `mock/experimentalMethod` |
+| modelProvider | `modelProvider/capabilities/read`, `modelProvider/config/write`, `modelProvider/default/set`, `modelProvider/list` |
+| permissionProfile | `permissionProfile/list` |
+| plugin | `plugin/install`, `plugin/installed`, `plugin/list`, `plugin/read`, `plugin/reconcile`, `plugin/search`, `plugin/share/checkout`, `plugin/share/delete`, `plugin/share/list`, `plugin/share/save`, `plugin/share/updateTargets`, `plugin/skill/read`, `plugin/uninstall` |
+| process | `process/kill`, `process/resizePty`, `process/spawn`, `process/writeStdin` |
+| project | `project/create`, `project/delete`, `project/import`, `project/list`, `project/move`, `project/read`, `project/update` |
+| remoteControl | `remoteControl/client/list`, `remoteControl/client/revoke`, `remoteControl/disable`, `remoteControl/enable`, `remoteControl/pairing/start`, `remoteControl/pairing/status`, `remoteControl/status/read` |
+| rollout | `rollout/compress` |
+| server | `server/diagnostics` |
+| skills | `skills/config/write`, `skills/extraRoots/set` |
+| thread | `thread/approveGuardianDeniedAction`, `thread/attachment/add`, `thread/attachment/list`, `thread/attachment/remove`, `thread/attachmentOwner/list`, `thread/backgroundTerminals/clean`, `thread/backgroundTerminals/list`, `thread/backgroundTerminals/terminate`, `thread/decrement_elicitation`, `thread/delete`, `thread/environment/attach`, `thread/goal/clear`, `thread/goal/get`, `thread/goal/set`, `thread/guardianReview`, `thread/images/read`, `thread/increment_elicitation`, `thread/inject_items`, `thread/items/list`, `thread/items/read`, `thread/loaded/list`, `thread/memory/read`, `thread/memoryMode/set`, `thread/metadata/list`, `thread/metadata/update`, `thread/prediction/request`, `thread/prepareApprovedPlan`, `thread/queue/add`, `thread/queue/delete`, `thread/queue/list`, `thread/queue/reorder`, `thread/queue/start`, `thread/queue/update`, `thread/readState/update`, `thread/realtime/appendAudio`, `thread/realtime/appendSpeech`, `thread/realtime/appendText`, `thread/realtime/list`, `thread/realtime/listVoices`, `thread/realtime/start`, `thread/realtime/stop`, `thread/revert`, `thread/sample`, `thread/sample/cancel`, `thread/search`, `thread/search/cancel`, `thread/search/stream`, `thread/search/stream/cancel`, `thread/searchOccurrences`, `thread/section/move`, `thread/settings/update`, `thread/shellCommand`, `thread/timeline/list`, `thread/turns/list`, `thread/unarchive`, `thread/unsubscribe` |
+| threadSection | `threadSection/create`, `threadSection/delete`, `threadSection/list`, `threadSection/update` |
+| turn | `turn/settings/update` |
+| userVerification | `userVerification/cancel`, `userVerification/delete`, `userVerification/enroll`, `userVerification/status`, `userVerification/verify` |
+| windowsSandbox | `windowsSandbox/readiness`, `windowsSandbox/setupStart` |
+
+## Server Requests (app-server to CodexMonitor)
+
+### Supported
 
 - `item/commandExecution/requestApproval`
 - `item/fileChange/requestApproval`
 - `item/permissions/requestApproval`
 - `item/tool/requestUserInput`
-
-Missing server requests:
-
-- `item/tool/call`
-- `account/chatgptAuthTokens/refresh`
 - `mcpServer/elicitation/request`
 
-## Where To Look In ../Codex
+### Unsupported
 
-Start here for the authoritative v2 notification list:
-- `../Codex/codex-rs/app-server-protocol/src/protocol/common.rs`
+- `account/chatgptAuthTokens/refresh`
+- `applyPatchApproval`
+- `attestation/generate`
+- `execCommandApproval`
+- `item/tool/call`
 
-Useful follow-ups:
-- Notification payload types:
-  - `../Codex/codex-rs/app-server-protocol/src/protocol/v2.rs`
-- Emitters / wiring from core events to server notifications:
-  - `../Codex/codex-rs/app-server/src/bespoke_event_handling.rs`
-- Human-readable protocol notes:
-  - `../Codex/codex-rs/app-server/README.md`
+## Protocol comparison workflow
 
-## Quick Comparison Workflow
+1. Verify the target version with `codex --version`. Export the protocol into a temporary directory with `codex app-server generate-ts --experimental --out "$schema_dir"`.
+2. Compare the method unions in `ServerNotification.ts`, `ServerRequest.ts` and `ClientRequest.ts` against the frontend routing constants, approval handling and the Rust `send_request_for_workspace` calls. Include the initialization handshake in `backend/app_server.rs`.
+3. Check the generated `v2/*Params.ts`, `v2/*Response.ts` and notification types. Compare field naming, nullability and wire values with the client parsers and response builders.
+4. For a local upstream checkout use the matching release tag in `../Codex`. Inspect `codex-rs/app-server-protocol/src/protocol/common.rs`, the v2 types under `protocol/` and the notification emitters under `codex-rs/app-server/src/`.
+5. Exercise changed methods against isolated app-server sessions and run project regression tests before updating this inventory.
 
-Use this workflow to update the lists above:
+## Related behavior
 
-1. Get the current Codex hash:
-   - `git -C ../Codex fetch --all --prune && git -C ../Codex rev-parse origin/main`
-2. List Codex v2 notification methods:
-   - `git -C ../Codex show origin/main:codex-rs/app-server-protocol/src/protocol/common.rs | awk '/server_notification_definitions! \\{/,/client_notification_definitions! \\{/' | rg -N -o '=>\\s*\"[^\"]+\"|rename = \"[^\"]+\"' | sed -E 's/.*\"([^\"]+)\".*/\\1/' | sort -u`
-3. List CodexMonitor routed methods:
-   - `rg -n \"SUPPORTED_APP_SERVER_METHODS\" src/utils/appServerEvents.ts`
-4. Update the Supported and Missing sections.
-
-## Quick Request Comparison Workflow
-
-Use this workflow to update request support lists:
-
-1. Get the current Codex hash:
-   - `git -C ../Codex fetch --all --prune && git -C ../Codex rev-parse origin/main`
-2. List Codex client request methods:
-   - `git -C ../Codex show origin/main:codex-rs/app-server-protocol/src/protocol/common.rs | awk '/client_request_definitions! \\{/,/\\/\\/\\/ DEPRECATED APIs below/' | rg -N -o '=>\\s*\"[^\"]+\"\\s*\\{' | sed -E 's/.*\"([^\"]+)\".*/\\1/' | sort -u`
-3. List Codex server request methods:
-   - `git -C ../Codex show origin/main:codex-rs/app-server-protocol/src/protocol/common.rs | awk '/server_request_definitions! \\{/,/\\/\\/\\/ DEPRECATED APIs below/' | rg -N -o '=>\\s*\"[^\"]+\"\\s*\\{' | sed -E 's/.*\"([^\"]+)\".*/\\1/' | sort -u`
-4. List CodexMonitor outgoing requests:
-   - `perl -0777 -ne 'while(/send_request_for_workspace\\(\\s*&[^,]+\\s*,\\s*\"([^\"]+)\"/g){print \"$1\\n\"}' src-tauri/src/shared/codex_core.rs | sort -u`
-5. Update the Supported Requests, Missing Client Requests, and Server Requests sections.
-
-## Schema Drift Workflow (Best)
-
-Use this when the method list is unchanged but behavior looks off.
-
-1. Confirm the current Codex hash:
-   - `git -C ../Codex fetch --all --prune && git -C ../Codex rev-parse origin/main`
-2. Inspect the authoritative notification structs:
-   - `git -C ../Codex show origin/main:codex-rs/app-server-protocol/src/protocol/v2.rs | rg -n \"struct .*Notification\"`
-3. For a specific method, jump to its struct definition:
-   - Example: `git -C ../Codex show origin/main:codex-rs/app-server-protocol/src/protocol/v2.rs | rg -n \"struct TurnPlanUpdatedNotification|struct ThreadTokenUsageUpdatedNotification|struct AccountRateLimitsUpdatedNotification|struct ItemStartedNotification|struct ItemCompletedNotification\"`
-4. Compare payload shapes to the router expectations:
-   - Parser/source of truth: `src/utils/appServerEvents.ts`
-   - Router: `src/features/app/hooks/useAppServerEvents.ts`
-   - Turn/plan/token/rate-limit normalization: `src/features/threads/utils/threadNormalize.ts`
-   - Item shaping for display: `src/utils/threadItems.ts`
-5. Verify the ThreadItem schema (many UI issues start here):
-   - `git -C ../Codex show origin/main:codex-rs/app-server-protocol/src/protocol/v2.rs | rg -n \"enum ThreadItem|CommandExecution|FileChange|McpToolCall|EnteredReviewMode|ExitedReviewMode|ContextCompaction\"`
-6. Check for camelCase vs snake_case mismatches:
-   - The protocol uses `#[serde(rename_all = \"camelCase\")]`, but fields are often declared in snake_case.
-   - CodexMonitor generally defends against this by checking both forms (for example in `threadNormalize.ts` and `useAppServerEvents.ts`), while centralizing method/type parsing in `appServerEvents.ts`.
-7. If a schema change is found, fix it at the edges first:
-   - Prefer updating `src/utils/appServerEvents.ts`, `useAppServerEvents.ts`, and `threadNormalize.ts` rather than spreading conditionals into components.
-
-## Notes
-
-- Not all missing events must be surfaced in the conversation view; some may
-  be better as toasts, settings warnings, or debug-only entries.
-- For conversation view changes, prefer:
-  - Add method/type support in `src/utils/appServerEvents.ts`
-  - Route in `useAppServerEvents.ts`
-  - Handle in `useThreadTurnEvents.ts` or `useThreadItemEvents.ts`
-  - Update state in `useThreadsReducer.ts`
-  - Render in `Messages.tsx`
-- `turn/diff/updated` is now fully wired:
-  - Routed in `useAppServerEvents.ts`
-  - Handled in `useThreadTurnEvents.ts` / `useThreadEventHandlers.ts`
-  - Stored in `useThreadsReducer.ts` (`turnDiffByThread`)
-  - Exposed by `useThreads.ts` for UI consumers
-- Steering behavior while a turn is processing:
-  - CodexMonitor attempts `turn/steer` only when steer capability is enabled, the thread is processing, and an active turn id exists.
-  - If `turn/steer` fails, CodexMonitor does not fall back to `turn/start`; it clears stale processing/turn state when applicable, surfaces an error, and returns `steer_failed`.
-  - Local queue fallback on `steer_failed` is handled in the composer queued-send flow (`useQueuedSend`), not by all direct `sendUserMessageToThread` callers.
-- Feature toggles in Settings:
-  - `experimentalFeature/list` is an app-server request.
-  - Toggle writes use local/daemon command surfaces (`set_codex_feature_flag` and app settings update),
-    which write `config.toml`; they are not app-server `ClientRequest` methods.
+- Conversation items flow through `useThreadTurnEvents.ts` or `useThreadItemEvents.ts`, then the thread reducer and `Messages.tsx`. Some notifications belong in toasts, settings or debug output instead.
+- `turn/diff/updated` reaches `useThreadTurnEvents.ts` through the app event router. The reducer stores the diff in `turnDiffByThread` for consumers of `useThreads.ts`.
+- Steering requires an enabled steer capability, a processing thread and an active turn ID. If `turn/steer` fails, CodexMonitor clears stale turn state when applicable, reports the error and returns `steer_failed`. The composer queue handles local fallback in `useQueuedSend`. Direct callers do not automatically start a new turn.
+- `experimentalFeature/list` reads feature flags from app-server. Settings writes use `set_codex_feature_flag` and the app settings update commands to persist configuration.

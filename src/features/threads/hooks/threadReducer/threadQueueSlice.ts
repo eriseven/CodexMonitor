@@ -2,6 +2,22 @@ import type { ThreadAction, ThreadState } from "../useThreadsReducer";
 
 export function reduceThreadQueue(state: ThreadState, action: ThreadAction): ThreadState {
   switch (action.type) {
+    case "serverRequestFailed": {
+      const request = action.request;
+      const matches = (item: typeof action.request) =>
+        item.request_id === request.request_id && item.workspace_id === request.workspace_id;
+      if ("method" in request) {
+        // An automatic command approval may have failed before it was queued.
+        const approvals = state.approvals.some(matches)
+          ? state.approvals.map((item) => (matches(item) ? request : item))
+          : [...state.approvals, request];
+        return { ...state, approvals };
+      }
+      return {
+        ...state,
+        userInputRequests: state.userInputRequests.map((item) => (matches(item) ? request : item)),
+      };
+    }
     case "addApproval": {
       const exists = state.approvals.some(
         (item) =>
@@ -18,8 +34,7 @@ export function reduceThreadQueue(state: ThreadState, action: ThreadAction): Thr
         ...state,
         approvals: state.approvals.filter(
           (item) =>
-            item.request_id !== action.requestId ||
-            item.workspace_id !== action.workspaceId,
+            item.request_id !== action.requestId || item.workspace_id !== action.workspaceId,
         ),
       };
     case "addUserInputRequest": {
@@ -41,8 +56,7 @@ export function reduceThreadQueue(state: ThreadState, action: ThreadAction): Thr
         ...state,
         userInputRequests: state.userInputRequests.filter(
           (item) =>
-            item.request_id !== action.requestId ||
-            item.workspace_id !== action.workspaceId,
+            item.request_id !== action.requestId || item.workspace_id !== action.workspaceId,
         ),
       };
     default:

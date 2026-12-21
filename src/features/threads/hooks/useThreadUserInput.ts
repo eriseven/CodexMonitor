@@ -2,13 +2,16 @@ import { useCallback } from "react";
 import type { Dispatch } from "react";
 import type {
   ConversationItem,
+  InputResponse,
   RequestUserInputRequest,
   RequestUserInputResponse,
 } from "@/types";
-import { respondToUserInputRequest } from "@services/tauri";
+import { respondToServerRequest, respondToUserInputRequest } from "@services/tauri";
+import type { ServerRequests } from "./serverRequests";
 import type { ThreadAction } from "./useThreadsReducer";
 
 type UseThreadUserInputOptions = {
+  requests: ServerRequests;
   dispatch: Dispatch<ThreadAction>;
 };
 
@@ -23,13 +26,13 @@ function buildUserInputConversationItem(
   const threadId = asString(request.params.thread_id).trim();
   const turnId = asString(request.params.turn_id).trim();
   const itemId = asString(request.params.item_id).trim();
-  const requestId = asString(request.request_id).trim();
+  const requestId = String(request.request_id).trim();
   const answered = response.answers ?? {};
-  const seen = new Set<string>();
-  const questions = request.params.questions.map((question, index) => {
+  const secretIds = new Set(request.params.questions.filter((q) => q.isSecret).map((q) => q.id));
+  const entries = request.params.questions.map((question, index) => {
     const id = question.id || `question-${index + 1}`;
-    seen.add(id);
-    const record = answered[id];
+    const isSecret = secretIds.has(id);
+    const record = isSecret ? undefined : answered[id];
     const answers = Array.isArray(record?.answers)
       ? record.answers.map((entry) => asString(entry).trim()).filter(Boolean)
       : [];
@@ -38,39 +41,23 @@ function buildUserInputConversationItem(
       header: asString(question.header).trim(),
       question: asString(question.question).trim(),
       answers,
+      isSecret,
     };
   });
-  const extra = Object.entries(answered)
-    .filter(([id]) => !seen.has(id))
-    .map(([id, value]) => {
-      const answers = Array.isArray(value?.answers)
-        ? value.answers.map((entry) => asString(entry).trim()).filter(Boolean)
-        : [];
-      return {
-        id,
-        header: "",
-        question: id,
-        answers,
-      };
-    });
-  const entries = [...questions, ...extra];
   if (!entries.length) {
     entries.push({
       id: "user-input",
       header: "",
       question: "Input requested",
       answers: [],
+      isSecret: false,
     });
   }
   return {
     id: itemId
-      ? [
-          "user-input",
-          request.workspace_id,
-          threadId || "thread",
-          turnId || "turn",
-          itemId,
-        ].join("-")
+      ? ["user-input", request.workspace_id, threadId || "thread", turnId || "turn", itemId].join(
+          "-",
+        )
       : [
           "user-input",
           request.workspace_id,
@@ -84,28 +71,31 @@ function buildUserInputConversationItem(
   };
 }
 
-export function useThreadUserInput({ dispatch }: UseThreadUserInputOptions) {
+export function useThreadUserInput({ dispatch, requests }: UseThreadUserInputOptions) {
   const handleUserInputSubmit = useCallback(
-    async (request: RequestUserInputRequest, response: RequestUserInputResponse) => {
-      await respondToUserInputRequest(
-        request.workspace_id,
-        request.request_id,
-        response.answers,
-      );
+    async (request: RequestUserInputRequest, response: InputResponse) => {
+      if ("action" in response) {
+        if (!request.params.elicitation) return;
+        await requests.submit(request, () =>
+          respondToServerRequest(request.workspace_id, request.request_id, response),
+        );
+        return;
+      }
+      if (request.params.elicitation) return;
       const item = buildUserInputConversationItem(request, response);
-      dispatch({
-        type: "upsertItem",
-        workspaceId: request.workspace_id,
-        threadId: request.params.thread_id,
-        item,
-      });
-      dispatch({
-        type: "removeUserInputRequest",
-        requestId: request.request_id,
-        workspaceId: request.workspace_id,
-      });
+      await requests.submit(
+        request,
+        () => respondToUserInputRequest(request.workspace_id, request.request_id, response.answers),
+        () =>
+          dispatch({
+            type: "upsertItem",
+            workspaceId: request.workspace_id,
+            threadId: request.params.thread_id,
+            item,
+          }),
+      );
     },
-    [dispatch],
+    [dispatch, requests],
   );
 
   return { handleUserInputSubmit };

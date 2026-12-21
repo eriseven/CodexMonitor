@@ -29,6 +29,8 @@ export function useDetachedReviewTracking({
   threadParentById,
   updateThreadParent,
 }: UseDetachedReviewTrackingArgs) {
+  // A fast review can exit before the review/start RPC resolves.
+  const starting = useRef(new Map<string, boolean>());
   const detachedReviewStartedNoticeRef = useRef<Set<string>>(new Set());
   const detachedReviewCompletedNoticeRef = useRef<Set<string>>(new Set());
   const detachedReviewParentByChildRef = useRef<Record<string, string>>({});
@@ -106,6 +108,10 @@ export function useDetachedReviewTracking({
 
   const handleReviewExited = useCallback(
     (workspaceId: string, threadId: string) => {
+      if (starting.current.has(threadId)) {
+        starting.current.set(threadId, true);
+        return;
+      }
       const parentId = detachedReviewParentByChildRef.current[threadId];
       if (!parentId) {
         return;
@@ -138,8 +144,22 @@ export function useDetachedReviewTracking({
     [activeThreadId, dispatch, recordThreadActivity, safeMessageActivity],
   );
 
+  const beginDetachedReview = useCallback(
+    (workspaceId: string, parentId: string, childId: string) => {
+      starting.current.set(childId, false);
+      return (started: boolean) => {
+        const exited = starting.current.get(childId);
+        starting.current.delete(childId);
+        if (!started) return;
+        registerDetachedReviewChild(workspaceId, parentId, childId);
+        if (exited) handleReviewExited(workspaceId, childId);
+      };
+    },
+    [registerDetachedReviewChild, handleReviewExited],
+  );
+
   return {
-    registerDetachedReviewChild,
+    beginDetachedReview,
     handleReviewExited,
   };
 }

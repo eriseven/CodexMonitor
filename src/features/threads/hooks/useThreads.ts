@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import * as Sentry from "@sentry/react";
 import type {
   CollabAgentRef,
@@ -16,6 +16,7 @@ import { useThreadLinking } from "./useThreadLinking";
 import { useThreadEventHandlers } from "./useThreadEventHandlers";
 import { useThreadActions } from "./useThreadActions";
 import { useThreadMessaging } from "./useThreadMessaging";
+import { createServerRequests } from "./serverRequests";
 import { useThreadApprovals } from "./useThreadApprovals";
 import { useThreadAccountInfo } from "./useThreadAccountInfo";
 import { useThreadRateLimits } from "./useThreadRateLimits";
@@ -42,6 +43,7 @@ import { getSubagentDescendantThreadIds } from "@threads/utils/subagentTree";
 
 type UseThreadsOptions = {
   activeWorkspace: WorkspaceInfo | null;
+  workspaces?: WorkspaceInfo[];
   onWorkspaceConnected: (id: string) => void;
   onDebug?: (entry: DebugEntry) => void;
   ensureWorkspaceRuntimeCodexArgs?: (
@@ -76,6 +78,7 @@ const CASCADE_ARCHIVE_SKIP_TTL_MS = 120_000;
 
 export function useThreads({
   activeWorkspace,
+  workspaces,
   onWorkspaceConnected,
   onDebug,
   ensureWorkspaceRuntimeCodexArgs,
@@ -128,9 +131,23 @@ export function useThreads({
   threadParentByIdRef.current = state.threadParentById;
   const rateLimitsByWorkspaceRef = useRef(state.rateLimitsByWorkspace);
   rateLimitsByWorkspaceRef.current = state.rateLimitsByWorkspace;
+  const [requests] = useState(() => createServerRequests(dispatch));
+  const connected = useRef(new Set<string>());
+  useEffect(() => {
+    const next = new Set(
+      (workspaces ?? (activeWorkspace ? [activeWorkspace] : []))
+        .filter((workspace) => workspace.connected)
+        .map((workspace) => workspace.id),
+    );
+    for (const id of connected.current) {
+      if (!next.has(id) && (workspaces || activeWorkspace?.id === id)) requests.clear(id);
+    }
+    connected.current = next;
+  }, [activeWorkspace, requests, workspaces]);
+
   const { approvalAllowlistRef, handleApprovalDecision, handleApprovalRemember } =
-    useThreadApprovals({ dispatch, onDebug });
-  const { handleUserInputSubmit } = useThreadUserInput({ dispatch });
+    useThreadApprovals({ requests, onDebug });
+  const { handleUserInputSubmit } = useThreadUserInput({ dispatch, requests });
   const {
     customNamesRef,
     threadActivityRef,
@@ -278,7 +295,7 @@ export function useThreads({
     [],
   );
 
-  const { registerDetachedReviewChild, handleReviewExited } =
+  const { beginDetachedReview, handleReviewExited } =
     useDetachedReviewTracking({
       activeThreadId,
       dispatch,
@@ -407,6 +424,7 @@ export function useThreads({
   });
 
   const threadHandlers = useThreadEventHandlers({
+    requests,
     activeThreadId,
     dispatch,
     getItemsForThread: (threadId) => itemsByThreadRef.current[threadId] ?? [],
@@ -790,7 +808,8 @@ export function useThreads({
     refreshThread,
     forkThreadForWorkspace,
     updateThreadParent,
-    registerDetachedReviewChild,
+    startThreadForWorkspace,
+    beginDetachedReview,
     renameThread,
   });
 

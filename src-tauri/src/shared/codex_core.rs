@@ -580,6 +580,9 @@ pub(crate) async fn start_review_core(
     delivery: Option<String>,
 ) -> Result<Value, String> {
     let session = get_session_clone(sessions, &workspace_id).await?;
+    if delivery.as_deref().is_some_and(|value| value != "inline") {
+        return Err("Start a separate thread before requesting an inline review".into());
+    }
     let mut params = Map::new();
     params.insert("threadId".to_string(), json!(thread_id));
     params.insert("target".to_string(), target);
@@ -635,7 +638,7 @@ pub(crate) async fn account_read_core(
     };
     let response = if let Some(session) = session {
         session
-            .send_request_for_workspace(&workspace_id, "account/read", Value::Null)
+            .send_request_for_workspace(&workspace_id, "account/read", json!({}))
             .await
             .ok()
     } else {
@@ -645,9 +648,9 @@ pub(crate) async fn account_read_core(
     let (entry, parent_entry) = resolve_workspace_and_parent(workspaces, &workspace_id).await?;
     let codex_home = resolve_workspace_codex_home(&entry, parent_entry.as_ref())
         .or_else(resolve_default_codex_home);
-    let fallback = read_auth_account(codex_home);
-
-    Ok(build_account_response(response, fallback))
+    Ok(build_account_response(response, || {
+        read_auth_account(codex_home)
+    }))
 }
 
 pub(crate) async fn codex_login_core(
@@ -801,22 +804,7 @@ pub(crate) async fn skills_list_core(
     let session = get_session_clone(sessions, &workspace_id).await?;
     let workspace_path = resolve_workspace_path_core(workspaces, &workspace_id).await?;
 
-    // Codex can discover project-scoped skills from `<workspace>/.agents/skills`.
-    // Some environments don't surface those reliably in CodexMonitor unless we
-    // pass the default project skills path explicitly.
-    let mut source_paths: Vec<String> = vec![];
-    let project_skills_dir = Path::new(&workspace_path).join(".agents").join("skills");
-    if project_skills_dir.is_dir() {
-        if let Some(p) = project_skills_dir.to_str() {
-            source_paths.push(p.to_string());
-        }
-    }
-
-    let params = if source_paths.is_empty() {
-        json!({ "cwd": workspace_path })
-    } else {
-        json!({ "cwd": workspace_path, "skillsPaths": source_paths })
-    };
+    let params = json!({ "cwds": [workspace_path], "forceReload": true });
 
     let mut response = session
         .send_request_for_workspace(&workspace_id, "skills/list", params)
@@ -824,7 +812,13 @@ pub(crate) async fn skills_list_core(
 
     // Attach diagnostics for the UI (non-breaking: keep original response fields).
     if let Value::Object(ref mut obj) = response {
-        obj.insert("sourcePaths".to_string(), json!(source_paths));
+        let project_dir = Path::new(&workspace_path).join(".agents").join("skills");
+        let sources: Vec<_> = project_dir
+            .is_dir()
+            .then_some(project_dir)
+            .into_iter()
+            .collect();
+        obj.insert("sourcePaths".to_string(), json!(sources));
         obj.insert("sourceErrors".to_string(), json!([]));
     }
 
@@ -1029,5 +1023,160 @@ mod tests {
         assert!(THREAD_LIST_SOURCE_KINDS.contains(&"subAgentReview"));
         assert!(THREAD_LIST_SOURCE_KINDS.contains(&"subAgentCompact"));
         assert!(THREAD_LIST_SOURCE_KINDS.contains(&"subAgentThreadSpawn"));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod wire_tests {
+    use super::*;
+    use crate::types::{WorkspaceKind, WorkspaceSettings};
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::process::Command;
+
+    // Echo the serialized app-server request and satisfy its pending RPC locally.
+    fn capture(
+        reply: Value,
+    ) -> (
+        Mutex<HashMap<String, Arc<WorkspaceSession>>>,
+        Mutex<HashMap<String, WorkspaceEntry>>,
+        tokio::task::JoinHandle<Value>,
+    ) {
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let session = Arc::new(WorkspaceSession {
+            codex_args: None,
+            stdin: Mutex::new(child.stdin.take().unwrap()),
+            child: Mutex::new(child),
+            pending: Default::default(),
+            request_context: Default::default(),
+            thread_workspace: Default::default(),
+            hidden_thread_ids: Default::default(),
+            next_id: Default::default(),
+            background_thread_callbacks: Default::default(),
+            owner_workspace_id: "owner".into(),
+            workspace_ids: Default::default(),
+            workspace_roots: Default::default(),
+        });
+        let workspace = WorkspaceEntry {
+            id: "w".into(),
+            name: "w".into(),
+            path: "/tmp/workspace".into(),
+            kind: WorkspaceKind::Main,
+            parent_id: None,
+            worktree: None,
+            settings: WorkspaceSettings::default(),
+        };
+        let sessions = Mutex::new(HashMap::from([(workspace.id.clone(), session.clone())]));
+        let workspaces = Mutex::new(HashMap::from([(workspace.id.clone(), workspace)]));
+        let wire = tokio::spawn(async move {
+            let line = BufReader::new(stdout)
+                .lines()
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            if request.get("method").is_some() {
+                let id = request["id"].as_u64().unwrap();
+                let tx = session.pending.lock().await.remove(&id).unwrap();
+                tx.send(reply).unwrap();
+            }
+            session.child.lock().await.kill().await.unwrap();
+            request
+        });
+        (sessions, workspaces, wire)
+    }
+
+    #[test]
+    fn server_replies_preserve_ids_and_result_envelopes() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            for (id, result) in [
+                (json!(0), json!({"permissions": {}, "scope": "turn"})),
+                (json!("0"), json!({"decision": "decline"})),
+                (
+                    json!("input"),
+                    json!({"answers":{"pick":{"answers":["First"]}}}),
+                ),
+                (
+                    json!("mcp"),
+                    json!({"action":"cancel","content":null,"_meta":null}),
+                ),
+            ] {
+                let (sessions, _, wire) = capture(Value::Null);
+                respond_to_server_request_core(&sessions, "w".into(), id.clone(), result.clone())
+                    .await
+                    .unwrap();
+                assert_eq!(wire.await.unwrap(), json!({"id":id, "result":result}));
+            }
+        });
+    }
+
+    #[test]
+    fn review_rejects_detached_and_sends_inline_on_supplied_child() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let target = json!({"type":"uncommittedChanges"});
+            let (sessions, _, wire) = capture(json!({"result": {"reviewThreadId": "child"}}));
+            assert!(start_review_core(
+                &sessions,
+                "w".into(),
+                "parent".into(),
+                target.clone(),
+                Some("detached".into())
+            )
+            .await
+            .is_err());
+            start_review_core(
+                &sessions,
+                "w".into(),
+                "child".into(),
+                target.clone(),
+                Some("inline".into()),
+            )
+            .await
+            .unwrap();
+            let request = wire.await.unwrap();
+            assert_eq!(request["method"], "review/start");
+            assert_eq!(
+                request["params"],
+                json!({"threadId":"child", "target":target, "delivery":"inline"})
+            );
+        });
+    }
+
+    #[test]
+    fn skills_list_targets_the_requested_workspace() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let (sessions, workspaces, wire) = capture(json!({"result": {"data": []}}));
+            skills_list_core(&sessions, &workspaces, "w".into())
+                .await
+                .unwrap();
+            let request = wire.await.unwrap();
+            assert_eq!(request["method"], "skills/list");
+            assert_eq!(
+                request["params"],
+                json!({"cwds": ["/tmp/workspace"], "forceReload": true})
+            );
+        });
+    }
+
+    #[test]
+    fn account_read_sends_an_object_and_honors_logout() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let result = json!({"account": null, "requiresOpenaiAuth": true});
+            let (sessions, workspaces, wire) = capture(json!({"result": result}));
+            let response = account_read_core(&sessions, &workspaces, "w".into())
+                .await
+                .unwrap();
+            let request = wire.await.unwrap();
+            assert_eq!(request["method"], "account/read");
+            assert_eq!(request["params"], json!({}));
+            assert_eq!(response, result);
+        });
     }
 }

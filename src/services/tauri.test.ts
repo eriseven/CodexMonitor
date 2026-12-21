@@ -88,6 +88,14 @@ describe("tauri invoke wrappers", () => {
     });
   });
 
+  it("forwards structured results and preserves typed request IDs", async () => {
+    const result = { scope: "turn" as const, permissions: {} };
+    await respondToServerRequest("ws", 0, result);
+    expect(invoke).toHaveBeenCalledWith("respond_to_server_request", {
+      workspaceId: "ws", requestId: 0, result,
+    });
+  });
+
   it("uses path-only payload for addWorkspace", async () => {
     const invokeMock = vi.mocked(invoke);
     invokeMock.mockResolvedValueOnce({ id: "ws-1" });
@@ -975,6 +983,19 @@ describe("tauri invoke wrappers", () => {
         },
       },
     });
+  });
+
+  it("does not log input payloads at the IPC boundary", async () => {
+    const sentinel = "private-sentinel-only";
+    const spies = (["debug", "info", "warn", "log", "error"] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(() => {}),
+    );
+    try {
+      await respondToUserInputRequest("w", 0, { password: { answers: [sentinel] } });
+      expect(JSON.stringify(spies.map((spy) => spy.mock.calls))).not.toContain(sentinel);
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
+    }
   });
 
   it("passes through multiple user input answers", async () => {

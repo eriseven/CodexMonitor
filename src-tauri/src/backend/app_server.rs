@@ -396,7 +396,10 @@ fn should_suppress_hidden_thread_event(
 fn is_global_workspace_notification(method: &str) -> bool {
     matches!(
         method,
-        "account/updated" | "account/rateLimits/updated" | "account/login/completed"
+        "account/updated"
+            | "account/rateLimits/updated"
+            | "account/login/completed"
+            | "skills/changed"
     )
 }
 
@@ -1046,6 +1049,12 @@ pub(crate) async fn spawn_workspace_session<E: EventSink>(
             }
         }
 
+        for workspace_id in session_clone.workspace_ids_snapshot().await {
+            event_sink_clone.emit_app_server_event(AppServerEvent {
+                workspace_id,
+                message: json!({ "method": "codex/disconnected" }),
+            });
+        }
         // Ensure pending foreground requests cannot accumulate after process output ends.
         session_clone.pending.lock().await.clear();
         session_clone.request_context.lock().await.clear();
@@ -1112,6 +1121,20 @@ mod tests {
     };
     use std::collections::HashMap;
     use serde_json::json;
+
+    #[test]
+    fn global_skills_invalidation_reaches_shared_workspaces() {
+        assert!(super::should_broadcast_global_workspace_notification(
+            Some("skills/changed"),
+            None,
+            None
+        ));
+        assert!(!super::should_broadcast_global_workspace_notification(
+            Some("skills/changed"),
+            None,
+            Some("w")
+        ));
+    }
 
     #[test]
     fn extract_thread_id_reads_camel_case() {

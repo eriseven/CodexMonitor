@@ -1,5 +1,10 @@
 import { useEffect, useMemo } from "react";
 import type { ApprovalRequest, WorkspaceInfo } from "../../../types";
+import {
+  canRememberCommand,
+  PERMISSION_APPROVAL,
+  permissionApproval,
+} from "@utils/permissionApproval";
 import { getApprovalCommandInfo } from "../../../utils/approvalRules";
 import {
   ToastActions,
@@ -32,7 +37,7 @@ export function ApprovalToasts({
   const primaryRequest = approvals[approvals.length - 1];
 
   useEffect(() => {
-    if (!primaryRequest) {
+    if (!primaryRequest || primaryRequest.method === PERMISSION_APPROVAL) {
       return;
     }
 
@@ -46,6 +51,7 @@ export function ApprovalToasts({
         (active.isContentEditable ||
           active.tagName === "INPUT" ||
           active.tagName === "TEXTAREA" ||
+          active.tagName === "BUTTON" ||
           active.tagName === "SELECT")
       ) {
         return;
@@ -94,11 +100,15 @@ export function ApprovalToasts({
       {approvals.map((request) => {
         const workspaceName = workspaceLabels.get(request.workspace_id);
         const params = request.params ?? {};
-        const commandInfo = getApprovalCommandInfo(params);
-        const entries = Object.entries(params);
+        const commandInfo = canRememberCommand(request) ? getApprovalCommandInfo(params) : null;
+        const permissions =
+          request.method === PERMISSION_APPROVAL ? permissionApproval(params.permissions) : null;
+        const entries = Object.entries(params).filter(
+          ([key]) => !permissions || ["reason", "cwd", "environmentId", "threadId"].includes(key),
+        );
         return (
           <ToastCard
-            key={`${request.workspace_id}-${request.request_id}`}
+            key={JSON.stringify([request.workspace_id, request.request_id])}
             className="approval-toast"
             role="alert"
           >
@@ -110,14 +120,21 @@ export function ApprovalToasts({
             </ToastHeader>
             <div className="approval-toast-method">{methodLabel(request.method)}</div>
             <div className="approval-toast-details">
+              {request.failed && <ToastError>Could not send. Try again.</ToastError>}
+              {permissions?.lines.map((line, index) => (
+                <ToastBody key={index} className="approval-toast-detail-value">
+                  {line}
+                </ToastBody>
+              ))}
+              {permissions && (permissions.unsupported || !permissions.lines.length) && (
+                <ToastError>Unsupported or empty permissions. Decline this request.</ToastError>
+              )}
               {entries.length ? (
                 entries.map(([key, value]) => {
                   const rendered = renderParamValue(value);
                   return (
                     <div key={key} className="approval-toast-detail">
-                      <div className="approval-toast-detail-label">
-                        {formatLabel(key)}
-                      </div>
+                      <div className="approval-toast-detail-label">{formatLabel(key)}</div>
                       {rendered.isCode ? (
                         <ToastError className="approval-toast-detail-code">
                           {rendered.text}
@@ -130,17 +147,14 @@ export function ApprovalToasts({
                     </div>
                   );
                 })
-              ) : (
+              ) : permissions ? null : (
                 <div className="approval-toast-detail approval-toast-detail-empty">
                   No extra details.
                 </div>
               )}
             </div>
             <ToastActions className="approval-toast-actions">
-              <button
-                className="secondary"
-                onClick={() => onDecision(request, "decline")}
-              >
+              <button className="secondary" onClick={() => onDecision(request, "decline")}>
                 Decline
               </button>
               {commandInfo && onRemember ? (
@@ -154,9 +168,12 @@ export function ApprovalToasts({
               ) : null}
               <button
                 className="primary"
+                disabled={
+                  permissions ? permissions.unsupported || !permissions.lines.length : false
+                }
                 onClick={() => onDecision(request, "accept")}
               >
-                Approve (Enter)
+                {permissions ? "Allow for this turn" : "Approve (Enter)"}
               </button>
             </ToastActions>
           </ToastCard>

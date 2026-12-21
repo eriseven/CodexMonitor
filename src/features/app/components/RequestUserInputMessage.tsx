@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { McpElicitationForm } from "./McpElicitationForm";
 import type {
+  InputResponse,
   RequestUserInputRequest,
   RequestUserInputResponse,
 } from "../../../types";
@@ -8,10 +10,7 @@ type RequestUserInputMessageProps = {
   requests: RequestUserInputRequest[];
   activeThreadId: string | null;
   activeWorkspaceId?: string | null;
-  onSubmit: (
-    request: RequestUserInputRequest,
-    response: RequestUserInputResponse,
-  ) => void;
+  onSubmit: (request: RequestUserInputRequest, response: InputResponse) => void;
 };
 
 type SelectionState = Record<string, number | null>;
@@ -40,35 +39,50 @@ export function RequestUserInputMessage({
     [requests, activeThreadId, activeWorkspaceId],
   );
   const activeRequest = activeRequests[0];
-  const [selections, setSelections] = useState<SelectionState>({});
-  const [notes, setNotes] = useState<NotesState>({});
-
-  useEffect(() => {
-    if (!activeRequest) {
-      setSelections({});
-      setNotes({});
-      return;
-    }
-    const nextSelections: SelectionState = {};
-    const nextNotes: NotesState = {};
-    activeRequest.params.questions.forEach((question, index) => {
-      const key = question.id || `question-${index}`;
-      nextSelections[key] = null;
-      nextNotes[key] = "";
-    });
-    setSelections(nextSelections);
-    setNotes(nextNotes);
-  }, [activeRequest]);
-
-  if (!activeRequest) {
-    return null;
+  if (!activeRequest) return null;
+  const key = JSON.stringify([
+    activeRequest.workspace_id,
+    activeThreadId,
+    activeRequest.request_id,
+  ]);
+  if (activeRequest.params.elicitation) {
+    return (
+      <McpElicitationForm
+        key={key}
+        request={activeRequest.params.elicitation}
+        count={activeRequests.length}
+        failed={activeRequest.failed}
+        onSubmit={(reply) => onSubmit(activeRequest, reply)}
+      />
+    );
   }
+  return (
+    <InputForm
+      key={key}
+      activeRequest={activeRequest}
+      totalRequests={activeRequests.length}
+      onSubmit={onSubmit}
+    />
+  );
+}
 
+function InputForm({
+  activeRequest,
+  totalRequests,
+  onSubmit,
+}: {
+  activeRequest: RequestUserInputRequest;
+  totalRequests: number;
+  onSubmit: RequestUserInputMessageProps["onSubmit"];
+}) {
+  const [selections, setSelections] = useState<SelectionState>({});
+  const [notes, setNotes] = useState<NotesState>(() =>
+    Object.fromEntries(activeRequest.params.questions.map((question) => [question.id, ""])),
+  );
   const { questions } = activeRequest.params;
-  const totalRequests = activeRequests.length;
 
   const buildAnswers = () => {
-    const answers: RequestUserInputResponse["answers"] = {};
+    const answers: RequestUserInputResponse["answers"] = Object.create(null);
     questions.forEach((question, index) => {
       if (!question.id) {
         return;
@@ -80,13 +94,13 @@ export function RequestUserInputMessage({
       const hasOptions = options.length > 0;
       if (hasOptions && selectedIndex !== null) {
         const selected = options[selectedIndex];
-        const selectedValue =
-          selected?.label?.trim() || selected?.description?.trim() || "";
+        const selectedValue = selected?.label?.trim() || selected?.description?.trim() || "";
         if (selectedValue) {
           answerList.push(selectedValue);
         }
       }
-      const note = (notes[key] ?? "").trim();
+      const raw = notes[key] ?? "";
+      const note = question.isSecret ? raw : raw.trim();
       if (note) {
         if (hasOptions) {
           answerList.push(`user_note: ${note}`);
@@ -108,7 +122,17 @@ export function RequestUserInputMessage({
   };
 
   const handleSubmit = () => {
-    onSubmit(activeRequest, { answers: buildAnswers() });
+    const answers = buildAnswers();
+    const secretIds = new Set(questions.filter((q) => q.isSecret).map((q) => q.id));
+    setNotes(
+      Object.fromEntries(
+        Object.entries(notes).map(([id, note]) => [id, secretIds.has(id) ? "" : note]),
+      ),
+    );
+    setSelections(
+      Object.fromEntries(Object.entries(selections).filter(([id]) => !secretIds.has(id))),
+    );
+    onSubmit(activeRequest, { answers });
   };
 
   return (
@@ -121,9 +145,7 @@ export function RequestUserInputMessage({
         <div className="request-user-input-header">
           <div className="request-user-input-title">Input requested</div>
           {totalRequests > 1 ? (
-            <div className="request-user-input-queue">
-              {`Request 1 of ${totalRequests}`}
-            </div>
+            <div className="request-user-input-queue">{`Request 1 of ${totalRequests}`}</div>
           ) : null}
         </div>
         <div className="request-user-input-body">
@@ -135,18 +157,14 @@ export function RequestUserInputMessage({
               const notePlaceholder = question.isOther
                 ? "Type your answer (optional)"
                 : options.length
-                ? "Add notes (optional)"
-                : "Type your answer (optional)";
+                  ? "Add notes (optional)"
+                  : "Type your answer (optional)";
               return (
                 <section key={questionId} className="request-user-input-question">
                   {question.header ? (
-                    <div className="request-user-input-question-header">
-                      {question.header}
-                    </div>
+                    <div className="request-user-input-question-header">{question.header}</div>
                   ) : null}
-                  <div className="request-user-input-question-text">
-                    {question.question}
-                  </div>
+                  <div className="request-user-input-question-text">{question.question}</div>
                   {options.length ? (
                     <div className="request-user-input-options">
                       {options.map((option, optionIndex) => (
@@ -158,9 +176,7 @@ export function RequestUserInputMessage({
                           }`}
                           onClick={() => handleSelect(questionId, optionIndex)}
                         >
-                          <div className="request-user-input-option-label">
-                            {option.label}
-                          </div>
+                          <div className="request-user-input-option-label">{option.label}</div>
                           {option.description ? (
                             <div className="request-user-input-option-description">
                               {option.description}
@@ -170,24 +186,36 @@ export function RequestUserInputMessage({
                       ))}
                     </div>
                   ) : null}
-                  <textarea
-                    className="request-user-input-notes"
-                    placeholder={notePlaceholder}
-                    value={notes[questionId] ?? ""}
-                    onChange={(event) =>
-                      handleNotesChange(questionId, event.target.value)
-                    }
-                    rows={2}
-                  />
+                  {question.isSecret ? (
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      spellCheck={false}
+                      autoCapitalize="off"
+                      aria-label={question.question || question.header || "Secret answer"}
+                      className="request-user-input-notes"
+                      value={notes[questionId] ?? ""}
+                      onChange={(event) => handleNotesChange(questionId, event.target.value)}
+                    />
+                  ) : (
+                    <textarea
+                      className="request-user-input-notes"
+                      placeholder={notePlaceholder}
+                      value={notes[questionId] ?? ""}
+                      onChange={(event) => handleNotesChange(questionId, event.target.value)}
+                      rows={2}
+                    />
+                  )}
                 </section>
               );
             })
           ) : (
-            <div className="request-user-input-empty">
-              No questions provided.
-            </div>
+            <div className="request-user-input-empty">No questions provided.</div>
           )}
         </div>
+        {activeRequest.failed && (
+          <div role="alert">Could not send. Check your answers and try again.</div>
+        )}
         <div className="request-user-input-actions">
           <button className="primary" onClick={handleSubmit}>
             Submit

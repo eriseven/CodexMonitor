@@ -1,19 +1,20 @@
 import { useCallback, useRef } from "react";
-import type { Dispatch } from "react";
+import {
+  canRememberCommand,
+  PERMISSION_APPROVAL,
+  permissionApproval,
+} from "@utils/permissionApproval";
 import type { ApprovalRequest, DebugEntry } from "@/types";
 import { normalizeCommandTokens } from "@utils/approvalRules";
-import {
-  rememberApprovalRule,
-  respondToServerRequest,
-} from "@services/tauri";
-import type { ThreadAction } from "./useThreadsReducer";
+import { rememberApprovalRule, respondToServerRequest } from "@services/tauri";
+import type { ServerRequests } from "./serverRequests";
 
 type UseThreadApprovalsOptions = {
-  dispatch: Dispatch<ThreadAction>;
+  requests: ServerRequests;
   onDebug?: (entry: DebugEntry) => void;
 };
 
-export function useThreadApprovals({ dispatch, onDebug }: UseThreadApprovalsOptions) {
+export function useThreadApprovals({ requests, onDebug }: UseThreadApprovalsOptions) {
   const approvalAllowlistRef = useRef<Record<string, string[][]>>({});
 
   const rememberApprovalPrefix = useCallback((workspaceId: string, command: string[]) => {
@@ -37,48 +38,37 @@ export function useThreadApprovals({ dispatch, onDebug }: UseThreadApprovalsOpti
 
   const handleApprovalDecision = useCallback(
     async (request: ApprovalRequest, decision: "accept" | "decline") => {
-      await respondToServerRequest(
-        request.workspace_id,
-        request.request_id,
-        decision,
+      const result =
+        request.method === PERMISSION_APPROVAL
+          ? permissionApproval(decision === "accept" ? request.params.permissions : {}).result
+          : decision;
+      await requests.submit(request, () =>
+        respondToServerRequest(request.workspace_id, request.request_id, result),
       );
-      dispatch({
-        type: "removeApproval",
-        requestId: request.request_id,
-        workspaceId: request.workspace_id,
-      });
     },
-    [dispatch],
+    [requests],
   );
 
   const handleApprovalRemember = useCallback(
     async (request: ApprovalRequest, command: string[]) => {
-      try {
-        await rememberApprovalRule(request.workspace_id, command);
-      } catch (error) {
-        onDebug?.({
-          id: `${Date.now()}-client-approval-rule-error`,
-          timestamp: Date.now(),
-          source: "error",
-          label: "approval rule error",
-          payload: error instanceof Error ? error.message : String(error),
-        });
-      }
-
-      rememberApprovalPrefix(request.workspace_id, command);
-
-      await respondToServerRequest(
-        request.workspace_id,
-        request.request_id,
-        "accept",
-      );
-      dispatch({
-        type: "removeApproval",
-        requestId: request.request_id,
-        workspaceId: request.workspace_id,
+      if (!canRememberCommand(request)) return;
+      await requests.submit(request, async () => {
+        await respondToServerRequest(request.workspace_id, request.request_id, "accept");
+        rememberApprovalPrefix(request.workspace_id, command);
+        try {
+          await rememberApprovalRule(request.workspace_id, command);
+        } catch (error) {
+          onDebug?.({
+            id: `${Date.now()}-client-approval-rule-error`,
+            timestamp: Date.now(),
+            source: "error",
+            label: "approval rule error",
+            payload: error instanceof Error ? error.message : String(error),
+          });
+        }
       });
     },
-    [dispatch, onDebug, rememberApprovalPrefix],
+    [requests, onDebug, rememberApprovalPrefix],
   );
 
   return {

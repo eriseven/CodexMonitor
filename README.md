@@ -24,7 +24,9 @@ CodexMonitor is a Tauri app for orchestrating multiple Codex agents across local
 - Autocomplete for skills (`$`), prompts (`/prompts:`), reviews (`/review`), and file paths (`@`).
 - Model picker, collaboration modes (when enabled), reasoning effort, access mode, and context usage ring.
 - Dictation with hold-to-talk shortcuts and live waveform (Whisper).
-- Render reasoning/tool/diff items and handle approval prompts.
+- Render reasoning/tool/diff items, approve commands and file changes, and grant requested permissions for one turn.
+- Answer masked questions and standard MCP forms, or explicitly open and confirm an MCP URL.
+- Run reviews inline or in a separate linked thread while keeping the parent selected.
 
 ### Git & GitHub
 

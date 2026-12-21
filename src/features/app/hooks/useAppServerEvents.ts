@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { parseMcpElicitation } from "@utils/mcpElicitation";
 import type {
   AppServerEvent,
   ApprovalRequest,
@@ -55,6 +56,8 @@ type AppServerEventHandlers = {
     threadId: string,
     action: string,
   ) => void;
+  onServerRequestResolved?: (workspace: string, thread: string, id: number | string) => void;
+  onRequestsInvalidated?: (workspace?: string, thread?: string, turn?: string) => void;
   onApprovalRequest?: (request: ApprovalRequest) => void;
   onRequestUserInput?: (request: RequestUserInputRequest) => void;
   onAgentMessageDelta?: (event: AgentDelta) => void;
@@ -113,6 +116,8 @@ export const METHODS_ROUTED_IN_USE_APP_SERVER_EVENTS = [
   "account/updated",
   "codex/backgroundThread",
   "codex/connected",
+  "codex/disconnected",
+  "serverRequest/resolved",
   "error",
   "hook/completed",
   "hook/started",
@@ -127,6 +132,7 @@ export const METHODS_ROUTED_IN_USE_APP_SERVER_EVENTS = [
   "item/reasoning/textDelta",
   "item/started",
   "item/tool/requestUserInput",
+  "mcpServer/elicitation/request",
   "thread/archived",
   "thread/closed",
   "thread/name/updated",
@@ -191,6 +197,23 @@ export function useAppServerEvents(handlers: AppServerEventHandlers) {
         return;
       }
 
+      if (method === "codex/disconnected") {
+        currentHandlers.onRequestsInvalidated?.(workspace_id || undefined);
+        return;
+      }
+      if (method === "serverRequest/resolved") {
+        const thread = params.threadId ?? params.thread_id;
+        const id = params.requestId ?? params.request_id;
+        if (
+          typeof thread === "string" &&
+          thread &&
+          (typeof id === "string" || typeof id === "number")
+        ) {
+          currentHandlers.onServerRequestResolved?.(workspace_id, thread, id);
+        }
+        return;
+      }
+
       const requestId = getAppServerRequestId(payload);
       const hasRequestId = requestId !== null;
 
@@ -205,6 +228,23 @@ export function useAppServerEvents(handlers: AppServerEventHandlers) {
       }
 
       if (!isSupportedAppServerMethod(method)) {
+        return;
+      }
+
+      if (method === "mcpServer/elicitation/request" && requestId !== null) {
+        const threadId = params.threadId ?? params.thread_id;
+        const turnId = params.turnId ?? params.turn_id;
+        if (typeof threadId !== "string" || !threadId) return;
+        currentHandlers.onRequestUserInput?.({
+          workspace_id,
+          request_id: requestId,
+          params: {
+            thread_id: threadId,
+            turn_id: typeof turnId === "string" ? turnId : null,
+            questions: [],
+            elicitation: parseMcpElicitation(params),
+          },
+        });
         return;
       }
 
@@ -230,6 +270,7 @@ export function useAppServerEvents(handlers: AppServerEventHandlers) {
               header: String(question.header ?? ""),
               question: String(question.question ?? ""),
               isOther: Boolean(question.isOther ?? question.is_other),
+              isSecret: Boolean(question.isSecret || question.is_secret),
               options: options.length ? options : undefined,
             };
           })
@@ -337,6 +378,7 @@ export function useAppServerEvents(handlers: AppServerEventHandlers) {
       if (method === "thread/closed") {
         const threadId = String(params.threadId ?? params.thread_id ?? "").trim();
         if (threadId) {
+          currentHandlers.onRequestsInvalidated?.(workspace_id, threadId);
           currentHandlers.onThreadClosed?.(workspace_id, threadId);
         }
         return;
@@ -345,6 +387,7 @@ export function useAppServerEvents(handlers: AppServerEventHandlers) {
       if (method === "thread/archived") {
         const threadId = String(params.threadId ?? params.thread_id ?? "").trim();
         if (threadId) {
+          currentHandlers.onRequestsInvalidated?.(workspace_id, threadId);
           currentHandlers.onThreadArchived?.(workspace_id, threadId);
         }
         return;
@@ -389,6 +432,7 @@ export function useAppServerEvents(handlers: AppServerEventHandlers) {
         );
         const turnId = String(turn?.id ?? params.turnId ?? params.turn_id ?? "");
         if (threadId) {
+          if (turnId) currentHandlers.onRequestsInvalidated?.(workspace_id, threadId, turnId);
           currentHandlers.onTurnCompleted?.(workspace_id, threadId, turnId);
         }
         return;

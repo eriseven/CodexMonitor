@@ -1,15 +1,18 @@
 // @vitest-environment jsdom
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { createServerRequests } from "./serverRequests";
 import { useThreadUserInputEvents } from "./useThreadUserInputEvents";
 
 describe("useThreadUserInputEvents", () => {
   it("queues request user input without clearing turn state", () => {
     const dispatch = vi.fn();
+    const requests = createServerRequests(dispatch);
 
     const { result } = renderHook(() =>
       useThreadUserInputEvents({
         dispatch,
+        requests,
       }),
     );
 

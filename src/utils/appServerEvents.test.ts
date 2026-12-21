@@ -42,7 +42,8 @@ describe("appServerEvents", () => {
     expect(isApprovalRequestMethod("workspace/request")).toBe(false);
   });
 
-  it("matches canonical skills update event method only", () => {
+  it("matches the current and legacy skill notifications", () => {
+    expect(isSkillsUpdateAvailableEvent(makeEvent({ method: "skills/changed" }))).toBe(true);
     const canonicalEvent = makeEvent({
       method: "codex/event/skills_update_available",
       params: {},
