@@ -48,8 +48,9 @@ pub(crate) mod tests {
         if let Some(dir) = std::env::var_os("MONITOR_CONFIG_FIXTURE") {
             let root = PathBuf::from(dir);
             assert!(root.starts_with(std::env::temp_dir()));
+            // Windows can return an 8.3 alias for the temporary directory.
             assert_eq!(
-                std::env::current_dir().unwrap(),
+                std::env::current_dir().unwrap().canonicalize().unwrap(),
                 root.canonicalize().unwrap()
             );
             assert_eq!(
