@@ -1,3 +1,4 @@
+import { useRuntimeFeatures } from "@settings/hooks/useRuntimeFeatures";
 import { lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import successSoundUrl from "@/assets/success-notification.mp3";
 import errorSoundUrl from "@/assets/error-notification.mp3";
@@ -277,6 +278,11 @@ export default function MainApp() {
 
   // Access mode is thread-scoped (best-effort persisted) and falls back to the app default.
 
+  const backendKey = [
+    appSettings.backendMode,
+    appSettings.activeRemoteBackendId,
+    appSettings.remoteBackendHost,
+  ].join("/");
   const {
     models,
     selectedModel,
@@ -288,6 +294,7 @@ export default function MainApp() {
     setSelectedEffort
   } = useModels({
     activeWorkspace,
+    backendKey,
     onDebug: addDebugEntry,
     preferredModelId,
     preferredEffort,
@@ -301,7 +308,7 @@ export default function MainApp() {
     setSelectedCollaborationModeId,
   } = useCollaborationModes({
     activeWorkspace,
-    enabled: appSettings.collaborationModesEnabled,
+    enabled: true,
     preferredModeId: preferredCollabModeId,
     selectionKey: threadCodexSelectionKey,
     onDebug: addDebugEntry,
@@ -349,9 +356,7 @@ export default function MainApp() {
     modelShortcut: appSettings.composerModelShortcut,
     accessShortcut: appSettings.composerAccessShortcut,
     reasoningShortcut: appSettings.composerReasoningShortcut,
-    collaborationShortcut: appSettings.collaborationModesEnabled
-      ? appSettings.composerCollaborationShortcut
-      : null,
+    collaborationShortcut: appSettings.composerCollaborationShortcut,
     models,
     collaborationModes,
     selectedModelId,
@@ -509,7 +514,7 @@ export default function MainApp() {
     accessMode,
     ensureWorkspaceRuntimeCodexArgs,
     reviewDeliveryMode: appSettings.reviewDeliveryMode,
-    steerEnabled: appSettings.steerEnabled,
+    steerEnabled: true,
     threadTitleAutogenerationEnabled: appSettings.threadTitleAutogenerationEnabled,
     chatHistoryScrollbackItems: appSettingsLoading
       ? null
@@ -659,10 +664,16 @@ export default function MainApp() {
     ],
   );
 
+  const runtimeFeatures = useRuntimeFeatures(
+    activeWorkspace?.connected ? activeWorkspace.id : null,
+    backendKey,
+  );
+  const appsEnabled =
+    runtimeFeatures.features.find((feature) => feature.name === "apps")?.enabled ?? false;
   const { apps } = useApps({
     activeWorkspace,
     activeThreadId,
-    enabled: appSettings.experimentalAppsEnabled,
+    enabled: appsEnabled,
     onDebug: addDebugEntry,
   });
 
@@ -1121,9 +1132,8 @@ export default function MainApp() {
       userInputRequests,
     },
     settings: {
-      steerEnabled: appSettings.steerEnabled,
       followUpMessageBehavior: appSettings.followUpMessageBehavior,
-      experimentalAppsEnabled: appSettings.experimentalAppsEnabled,
+      experimentalAppsEnabled: appsEnabled,
       pauseQueuedMessagesWhenResponseRequired:
         appSettings.pauseQueuedMessagesWhenResponseRequired,
     },
@@ -1541,7 +1551,7 @@ export default function MainApp() {
           threadStatusById,
           onSelectInstance: handleSelectWorkspaceInstance,
           skills,
-          appsEnabled: appSettings.experimentalAppsEnabled,
+          appsEnabled,
           apps,
           prompts,
           files,
@@ -1585,7 +1595,7 @@ export default function MainApp() {
       showMessageFilePath: appSettings.showMessageFilePath,
       openAppTargets: appSettings.openAppTargets,
       selectedOpenAppId: appSettings.selectedOpenAppId,
-      experimentalAppsEnabled: appSettings.experimentalAppsEnabled,
+      experimentalAppsEnabled: appsEnabled,
       followUpMessageBehavior: appSettings.followUpMessageBehavior,
       composerFollowUpHintEnabled: appSettings.composerFollowUpHintEnabled,
       dictationEnabled: appSettings.dictationEnabled,

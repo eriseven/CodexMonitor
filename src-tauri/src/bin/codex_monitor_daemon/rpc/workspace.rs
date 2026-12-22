@@ -19,6 +19,7 @@ struct FileWriteRequest {
     kind: file_policy::FileKind,
     workspace_id: Option<String>,
     content: String,
+    expected_content: Option<String>,
 }
 
 fn parse_file_read_request(params: &Value) -> Result<FileReadRequest, String> {
@@ -225,6 +226,7 @@ pub(super) async fn try_handle(
                     request.kind,
                     request.workspace_id,
                     request.content,
+                    request.expected_content,
                 ))
                 .await,
             )

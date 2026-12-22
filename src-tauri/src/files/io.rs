@@ -132,8 +132,47 @@ pub(crate) fn write_text_file_within(
         candidate
     };
 
+    if filename == "config.toml" {
+        return replace_config_file(&target_path, content.as_bytes());
+    }
     std::fs::write(&target_path, content)
         .map_err(|err| format!("Failed to write {file_context}: {err}"))
+}
+
+// Stage the entire document beside its destination so a failed write cannot
+// truncate a user's working configuration. Never replace a dangling symlink.
+pub(crate) fn replace_config_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let existing = match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() || meta.permissions().readonly() => {
+            return Err("Cannot write config: destination is not a writable file".into())
+        }
+        Ok(meta) => Some(meta.permissions()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("Failed to inspect config: {e}")),
+    };
+    let temp = path.with_file_name(format!(".codex-monitor-{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options
+        .open(&temp)
+        .map_err(|e| format!("Failed to stage config: {e}"))?;
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(bytes)?;
+        if let Some(permissions) = existing {
+            file.set_permissions(permissions)?;
+        }
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temp, path)
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(temp);
+        return Err(format!("Failed to write config: {e}"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

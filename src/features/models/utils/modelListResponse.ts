@@ -76,17 +76,23 @@ export function parseModelListResponse(response: unknown): ModelOption[] {
   const items = extractModelItems(response);
 
   return items
-    .map((item) => {
+    .map((item): ModelOption | null => {
       if (!item || typeof item !== "object") {
         return null;
       }
       const record = item as Record<string, unknown>;
-      const modelSlug = String(record.model ?? record.id ?? "");
+      const modelSlug = String(record.model ?? record.id ?? "").trim();
+      if (!modelSlug) return null;
+      const personality = record.supportsPersonality ?? record.supports_personality;
       const rawDisplayName = String(record.displayName || record.display_name || "");
       const displayName = rawDisplayName.trim().length > 0 ? rawDisplayName : modelSlug;
       return {
         id: String(record.id ?? record.model ?? ""),
         model: modelSlug,
+        multiAgentVersion: normalizeEffortValue(
+          record.multiAgentVersion ?? record.multi_agent_version,
+        ),
+        supportsPersonality: typeof personality === "boolean" ? personality : null,
         displayName,
         description: String(record.description ?? ""),
         supportedReasoningEfforts: parseReasoningEfforts(record),

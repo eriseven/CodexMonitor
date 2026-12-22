@@ -12,6 +12,7 @@ type UseModelsOptions = {
   preferredModelId?: string | null;
   preferredEffort?: string | null;
   selectionKey?: string | null;
+  backendKey?: string;
 };
 
 const CONFIG_MODEL_DESCRIPTION = "Configured in CODEX_HOME/config.toml";
@@ -42,6 +43,7 @@ export function useModels({
   preferredModelId = null,
   preferredEffort = null,
   selectionKey = null,
+  backendKey,
 }: UseModelsOptions) {
   const [models, setModels] = useState<ModelOption[]>([]);
   const [configModel, setConfigModel] = useState<string | null>(null);
@@ -49,6 +51,7 @@ export function useModels({
   const [selectedEffort, setSelectedEffortState] = useState<string | null>(null);
   const lastFetchedWorkspaceId = useRef<string | null>(null);
   const inFlight = useRef(false);
+  const generation = useRef(0);
   const hasUserSelectedModel = useRef(false);
   const hasUserSelectedEffort = useRef(false);
   const lastWorkspaceId = useRef<string | null>(null);
@@ -144,6 +147,14 @@ export function useModels({
     [preferredEffort, selectedEffort],
   );
 
+  useEffect(() => {
+    generation.current += 1;
+    inFlight.current = false;
+    lastFetchedWorkspaceId.current = null;
+    setModels([]);
+    setConfigModel(null);
+  }, [workspaceId, isConnected, backendKey]);
+
   const refreshModels = useCallback(async () => {
     if (!workspaceId || !isConnected) {
       return;
@@ -152,6 +163,7 @@ export function useModels({
       return;
     }
     inFlight.current = true;
+    const request = generation.current;
     onDebug?.({
       id: `${Date.now()}-client-model-list`,
       timestamp: Date.now(),
@@ -164,6 +176,7 @@ export function useModels({
         getModelList(workspaceId),
         getConfigModel(workspaceId),
       ]);
+      if (request !== generation.current) return;
       const configModelFromConfig =
         configModelResult.status === "fulfilled"
           ? configModelResult.value
@@ -252,7 +265,7 @@ export function useModels({
         }
       }
     } finally {
-      inFlight.current = false;
+      if (request === generation.current) inFlight.current = false;
     }
   }, [
     isConnected,
@@ -272,7 +285,7 @@ export function useModels({
       return;
     }
     refreshModels();
-  }, [isConnected, models.length, refreshModels, workspaceId]);
+  }, [backendKey, isConnected, models.length, refreshModels, workspaceId]);
 
   useEffect(() => {
     if (!selectedModel) {

@@ -322,9 +322,10 @@ pub(super) async fn try_handle(
                 Ok(value) => value,
                 Err(err) => return Some(Err(err)),
             };
-            let enabled = match parse_optional_bool(params, "enabled") {
-                Some(value) => value,
-                None => return Some(Err("missing or invalid `enabled`".to_string())),
+            let enabled = match params.get("enabled") {
+                Some(Value::Bool(value)) => Some(*value),
+                Some(Value::Null) => None,
+                _ => return Some(Err("missing or invalid `enabled`".to_string())),
             };
             Some(
                 state
@@ -410,7 +411,11 @@ pub(super) async fn try_handle(
             };
             Some(
                 state
-                    .write_agent_config_toml(agent_name, content)
+                    .write_agent_config_toml(
+                        agent_name,
+                        content,
+                        parse_optional_string(params, "expectedContent"),
+                    )
                     .await
                     .map(|_| json!({ "ok": true })),
             )

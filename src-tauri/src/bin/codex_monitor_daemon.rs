@@ -591,7 +591,7 @@ impl DaemonState {
     async fn set_codex_feature_flag(
         &self,
         feature_key: String,
-        enabled: bool,
+        enabled: Option<bool>,
     ) -> Result<(), String> {
         codex_config::write_feature_enabled(feature_key.as_str(), enabled)
     }
@@ -636,8 +636,13 @@ impl DaemonState {
         &self,
         agent_name: String,
         content: String,
+        expected_content: Option<String>,
     ) -> Result<(), String> {
-        agents_config_core::write_agent_config_toml_core(agent_name.as_str(), content.as_str())
+        agents_config_core::write_agent_config_toml_core(
+            agent_name.as_str(),
+            content.as_str(),
+            expected_content.as_deref(),
+        )
     }
 
     async fn list_workspace_files(&self, workspace_id: String) -> Result<Vec<String>, String> {
@@ -676,8 +681,17 @@ impl DaemonState {
         kind: file_policy::FileKind,
         workspace_id: Option<String>,
         content: String,
+        expected_content: Option<String>,
     ) -> Result<(), String> {
-        files_core::file_write_core(&self.workspaces, scope, kind, workspace_id, content).await
+        files_core::file_write_core(
+            &self.workspaces,
+            scope,
+            kind,
+            workspace_id,
+            content,
+            expected_content,
+        )
+        .await
     }
 
     async fn start_thread(&self, workspace_id: String) -> Result<Value, String> {
@@ -1708,6 +1722,63 @@ mod tests {
             workspace_roots: Mutex::new(HashMap::new()),
             owner_workspace_id,
         })
+    }
+
+    #[test]
+    fn config_rpc_preserves_target_and_patches() {
+        let Some(root) = settings_core::tests::isolated("config_rpc_preserves_target_and_patches")
+        else {
+            return;
+        };
+        run_async_test(async {
+            let state = test_state(&root);
+            let call = |method: &'static str, params| {
+                rpc::handle_rpc_request(&state, method, params, "test".into())
+            };
+            let settings = call("get_app_settings", json!({})).await.unwrap();
+            call("update_app_settings", json!({"settings":settings}))
+                .await
+                .unwrap();
+            assert!(!root.join("config.toml").exists());
+            let patch = call(
+                "set_agents_core_settings",
+                json!({"input":{"field":"enabled","value":false}}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(patch["configuredEnabled"], false);
+            call(
+                "set_codex_feature_flag",
+                json!({"featureKey":"apps","enabled":false}),
+            )
+            .await
+            .unwrap();
+            let saved = call("get_agents_settings", json!({})).await.unwrap();
+            assert_eq!(saved["featureFlags"]["apps"], false);
+            assert_eq!(saved["configuredEnabled"], false);
+            let path = root.join("config.toml");
+            let original = std::fs::read_to_string(&path).unwrap();
+            assert!(call("set_codex_feature_flag", json!({"featureKey":"apps"}))
+                .await
+                .is_err());
+            assert!(call(
+                "file_write",
+                json!({"scope":"global","kind":"config","content":"","expectedContent":"stale"})
+            )
+            .await
+            .is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            call(
+                "set_codex_feature_flag",
+                json!({"featureKey":"apps","enabled":null}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                "[agents]\nenabled = false\n\n[features]\n"
+            );
+        });
     }
 
     #[cfg(unix)]

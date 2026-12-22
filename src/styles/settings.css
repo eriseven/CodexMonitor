@@ -499,7 +499,7 @@
 }
 
 .settings-agents-stepper-value {
-  min-width: 2ch;
+  width: 10ch;
   text-align: center;
   font-size: 13px;
   font-weight: 700;

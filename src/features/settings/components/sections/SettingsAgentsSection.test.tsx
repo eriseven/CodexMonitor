@@ -8,6 +8,10 @@ const baseProps = (): SettingsAgentsSectionProps => ({
   settings: {
     configPath: "/Users/me/.codex/config.toml",
     multiAgentEnabled: false,
+    configuredEnabled: null,
+    configuredMaxThreads: "16",
+    configuredMaxDepth: 1,
+    featureFlags: {},
     maxThreads: 6,
     maxDepth: 1,
     agents: [
@@ -39,7 +43,7 @@ const baseProps = (): SettingsAgentsSectionProps => ({
   onCreateAgent: vi.fn(async () => true),
   onUpdateAgent: vi.fn(async () => true),
   onDeleteAgent: vi.fn(async () => true),
-  onReadAgentConfig: vi.fn(async () => "model = \"gpt-5-codex\""),
+  onReadAgentConfig: vi.fn(async () => 'model = "gpt-5-codex"'),
   onWriteAgentConfig: vi.fn(async () => true),
   onGenerateCreateDescription: vi.fn(async () => null),
   onGenerateEditDescription: vi.fn(async () => null),
@@ -154,20 +158,93 @@ describe("SettingsAgentsSection", () => {
     });
   });
 
-  it("does not increase max depth beyond 4", () => {
+  it("does not increase max depth beyond int32", () => {
     const props = baseProps();
     const onSetMaxDepth = vi.fn(async () => true);
     render(
       <SettingsAgentsSection
         {...props}
-        settings={{ ...props.settings!, maxDepth: 4 }}
+        settings={{ ...props.settings!, configuredMaxDepth: 2147483647 }}
         onSetMaxDepth={onSetMaxDepth}
       />,
     );
 
-    const increaseDepthButton = screen.getByRole("button", { name: "Increase max depth" });
+    const increaseDepthButton = screen.getByRole("button", {
+      name: "Increase max depth",
+    });
     expect((increaseDepthButton as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(increaseDepthButton);
     expect(onSetMaxDepth).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes inheritance, explicit false and large configured limits", () => {
+    const props = baseProps();
+    render(
+      <SettingsAgentsSection
+        {...props}
+        settings={{ ...props.settings!, configuredMaxDepth: 5 }}
+      />,
+    );
+    const enabled = screen.getByLabelText("Multi-agent") as HTMLSelectElement;
+    expect(enabled.value).toBe("");
+    fireEvent.change(enabled, { target: { value: "false" } });
+    expect(props.onSetMultiAgentEnabled).toHaveBeenCalledWith(false);
+    expect(props.onSetMaxThreads).not.toHaveBeenCalled();
+    expect(props.onSetMaxDepth).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText("Increase max depth"));
+    expect(props.onSetMaxDepth).toHaveBeenCalledWith(6);
+    fireEvent.click(screen.getByLabelText("Increase max threads"));
+    expect(props.onSetMaxThreads).toHaveBeenCalledWith("17");
+    fireEvent.click(screen.getByLabelText("Inherit max threads"));
+    expect(props.onSetMaxThreads).toHaveBeenLastCalledWith(null);
+  });
+
+  it("inherits model and effort on catalog failure and only submits explicit choices", async () => {
+    const props = baseProps();
+    const view = render(
+      <SettingsAgentsSection
+        {...props}
+        modelOptions={[]}
+        modelOptionsError="Unavailable"
+      />,
+    );
+    const create = () => {
+      fireEvent.change(screen.getByLabelText("Name"), { target: { value: "reader" } });
+      fireEvent.click(screen.getByRole("button", { name: "Create Agent" }));
+    };
+    create();
+    await waitFor(() =>
+      expect(props.onCreateAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: null,
+          reasoningEffort: null,
+        }),
+      ),
+    );
+    const model = {
+      ...props.modelOptions[0],
+      model: "dynamic",
+      multiAgentVersion: "future",
+      supportsPersonality: false,
+      defaultReasoningEffort: "low",
+      supportedReasoningEfforts: [{ reasoningEffort: "persistent", description: "" }],
+    };
+    view.rerender(<SettingsAgentsSection {...props} modelOptions={[model]} />);
+    const select = screen.getByLabelText("Agent model") as HTMLSelectElement;
+    expect(select.value).toBe("");
+    fireEvent.change(select, { target: { value: "dynamic" } });
+    expect(screen.getByText(/Multi-agent future/)).toBeTruthy();
+    const effort = screen.getByLabelText("Agent reasoning effort") as HTMLSelectElement;
+    expect(effort.value).toBe("");
+    fireEvent.change(effort, { target: { value: "persistent" } });
+    create();
+    await waitFor(() =>
+      expect(props.onCreateAgent).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          model: "dynamic",
+          reasoningEffort: "persistent",
+        }),
+      ),
+    );
   });
 });

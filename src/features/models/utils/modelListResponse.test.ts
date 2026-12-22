@@ -57,4 +57,29 @@ describe("parseModelListResponse", () => {
     expect(models[0].displayName).toBe("GPT-5.3-Codex-Spark");
     expect(models[1].displayName).toBe("gpt-5.2-codex");
   });
+
+  it("keeps model capability metadata, including null and future versions", () => {
+    for (const version of ["v1", "v2", "disabled", "future", null]) {
+      const [model] = parseModelListResponse({
+        data: [
+          {
+            model: "new-model",
+            multiAgentVersion: version,
+            supportsPersonality: false,
+            defaultReasoningEffort: "persistent",
+            supportedReasoningEfforts: [{ reasoningEffort: "persistent" }],
+          },
+        ],
+      });
+      expect(model.multiAgentVersion).toBe(version);
+      expect(model.supportsPersonality).toBe(false);
+      expect(model.defaultReasoningEffort).toBe("persistent");
+      expect(model.supportedReasoningEfforts[0].reasoningEffort).toBe("persistent");
+    }
+    const [model] = parseModelListResponse({
+      data: [{ id: "custom", multi_agent_version: "v1", supports_personality: true }],
+    });
+    expect(model.multiAgentVersion).toBe("v1");
+    expect(model.supportsPersonality).toBe(true);
+  });
 });

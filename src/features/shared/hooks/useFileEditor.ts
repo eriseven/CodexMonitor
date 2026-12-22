@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { pushErrorToast } from "../../../services/toasts";
 
 export type FileEditorResponse = {
@@ -10,7 +10,7 @@ export type FileEditorResponse = {
 type UseFileEditorOptions = {
   key: string | null;
   read: () => Promise<FileEditorResponse>;
-  write: (content: string) => Promise<void>;
+  write: (content: string, expectedContent: string) => Promise<void>;
   readErrorTitle: string;
   writeErrorTitle: string;
 };
@@ -101,7 +101,7 @@ export function useFileEditor({
     const content = state.content;
     setState((prev) => ({ ...prev, isSaving: true, error: null }));
     try {
-      await write(content);
+      await write(content, lastLoadedContentRef.current);
       if (requestId !== requestIdRef.current || keyAtRequest !== latestKeyRef.current) {
         return false;
       }
@@ -143,7 +143,7 @@ export function useFileEditor({
     refresh().catch(() => {});
   }, [key, refresh]);
 
-  const isDirty = useMemo(() => state.content !== lastLoadedContentRef.current, [state.content]);
+  const isDirty = state.content !== lastLoadedContentRef.current;
 
   return {
     ...state,

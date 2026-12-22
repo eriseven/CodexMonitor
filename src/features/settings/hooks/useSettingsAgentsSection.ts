@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import type { AgentsSettings, GeneratedAgentConfiguration } from "@services/tauri";
-import type { ModelOption, WorkspaceInfo } from "@/types";
+import type {
+  AgentPatch,
+  AgentsSettings,
+  GeneratedAgentConfiguration,
+} from "@services/tauri";
+import type { CodexFeature, ModelOption, WorkspaceInfo } from "@/types";
 import {
   connectWorkspace,
   createAgent,
@@ -12,14 +16,21 @@ import {
   updateAgent,
   writeAgentConfigToml,
 } from "@services/tauri";
-import { useSettingsDefaultModels } from "./useSettingsDefaultModels";
+import type { FeatureControl } from "./useSettingsFeaturesSection";
 
 type UseSettingsAgentsSectionArgs = {
   projects: WorkspaceInfo[];
+  modelOptions: ModelOption[];
+  modelOptionsLoading: boolean;
+  modelOptionsError: string | null;
 };
 
 export type SettingsAgentsSectionProps = {
   settings: AgentsSettings | null;
+  multiAgentV2?: FeatureControl | null;
+  legacyRuntime?: CodexFeature;
+  featureError?: string | null;
+  remote?: boolean;
   isLoading: boolean;
   isUpdatingCore: boolean;
   creatingAgent: boolean;
@@ -28,10 +39,10 @@ export type SettingsAgentsSectionProps = {
   readingConfigAgentName: string | null;
   writingConfigAgentName: string | null;
   error: string | null;
-  onRefresh: () => void;
-  onSetMultiAgentEnabled: (enabled: boolean) => Promise<boolean>;
-  onSetMaxThreads: (maxThreads: number) => Promise<boolean>;
-  onSetMaxDepth: (maxDepth: number) => Promise<boolean>;
+  onRefresh: () => Promise<void>;
+  onSetMultiAgentEnabled: (enabled: boolean | null) => Promise<boolean>;
+  onSetMaxThreads: (maxThreads: string | null) => Promise<boolean>;
+  onSetMaxDepth: (maxDepth: number | null) => Promise<boolean>;
   onCreateAgent: (input: {
     name: string;
     description?: string | null;
@@ -46,13 +57,18 @@ export type SettingsAgentsSectionProps = {
     description?: string | null;
     developerInstructions?: string | null;
     renameManagedFile?: boolean;
+    keepDescription?: boolean;
   }) => Promise<boolean>;
   onDeleteAgent: (input: {
     name: string;
     deleteManagedFile?: boolean;
   }) => Promise<boolean>;
   onReadAgentConfig: (agentName: string) => Promise<string | null>;
-  onWriteAgentConfig: (agentName: string, content: string) => Promise<boolean>;
+  onWriteAgentConfig: (
+    agentName: string,
+    content: string,
+    expectedContent: string,
+  ) => Promise<boolean>;
   createDescriptionGenerating: boolean;
   editDescriptionGenerating: boolean;
   onGenerateCreateDescription: (seed: {
@@ -82,6 +98,9 @@ const toErrorMessage = (value: unknown, fallback: string): string => {
 
 export const useSettingsAgentsSection = ({
   projects,
+  modelOptions,
+  modelOptionsLoading,
+  modelOptionsError,
 }: UseSettingsAgentsSectionArgs): SettingsAgentsSectionProps => {
   const [settings, setSettings] = useState<AgentsSettings | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -89,8 +108,12 @@ export const useSettingsAgentsSection = ({
   const [creatingAgent, setCreatingAgent] = useState(false);
   const [updatingAgentName, setUpdatingAgentName] = useState<string | null>(null);
   const [deletingAgentName, setDeletingAgentName] = useState<string | null>(null);
-  const [readingConfigAgentName, setReadingConfigAgentName] = useState<string | null>(null);
-  const [writingConfigAgentName, setWritingConfigAgentName] = useState<string | null>(null);
+  const [readingConfigAgentName, setReadingConfigAgentName] = useState<string | null>(
+    null,
+  );
+  const [writingConfigAgentName, setWritingConfigAgentName] = useState<string | null>(
+    null,
+  );
   const [generatingDescriptionTarget, setGeneratingDescriptionTarget] = useState<
     "create" | "edit" | null
   >(null);
@@ -98,12 +121,6 @@ export const useSettingsAgentsSection = ({
   const sourceWorkspaceId = projects[0]?.id ?? null;
   const sourceWorkspaceName = projects[0]?.name ?? null;
   const sourceWorkspaceConnected = projects[0]?.connected ?? false;
-  const {
-    models: modelOptions,
-    isLoading: modelOptionsLoading,
-    error: modelOptionsError,
-  } = useSettingsDefaultModels(projects);
-
   const refresh = useCallback(async () => {
     setIsLoading(true);
     setError(null);
@@ -111,6 +128,7 @@ export const useSettingsAgentsSection = ({
       const response = await getAgentsSettings();
       setSettings(response);
     } catch (refreshError) {
+      setSettings(null);
       setError(toErrorMessage(refreshError, "Unable to load agents settings."));
     } finally {
       setIsLoading(false);
@@ -121,61 +139,20 @@ export const useSettingsAgentsSection = ({
     void refresh();
   }, [refresh]);
 
-  const applyCoreSettings = useCallback(
-    async (
-      multiAgentEnabled: boolean,
-      maxThreads: number,
-      maxDepth: number,
-    ): Promise<boolean> => {
-      setIsUpdatingCore(true);
-      setError(null);
-      try {
-        const response = await setAgentsCoreSettings({
-          multiAgentEnabled,
-          maxThreads,
-          maxDepth,
-        });
-        setSettings(response);
-        return true;
-      } catch (updateError) {
-        setError(toErrorMessage(updateError, "Unable to update agents core settings."));
-        return false;
-      } finally {
-        setIsUpdatingCore(false);
-      }
-    },
-    [],
-  );
-
-  const onSetMultiAgentEnabled = useCallback(
-    async (enabled: boolean): Promise<boolean> => {
-      if (!settings) {
-        return false;
-      }
-      return applyCoreSettings(enabled, settings.maxThreads, settings.maxDepth);
-    },
-    [applyCoreSettings, settings],
-  );
-
-  const onSetMaxThreads = useCallback(
-    async (maxThreads: number): Promise<boolean> => {
-      if (!settings) {
-        return false;
-      }
-      return applyCoreSettings(settings.multiAgentEnabled, maxThreads, settings.maxDepth);
-    },
-    [applyCoreSettings, settings],
-  );
-
-  const onSetMaxDepth = useCallback(
-    async (maxDepth: number): Promise<boolean> => {
-      if (!settings) {
-        return false;
-      }
-      return applyCoreSettings(settings.multiAgentEnabled, settings.maxThreads, maxDepth);
-    },
-    [applyCoreSettings, settings],
-  );
+  const applyCoreSettings = useCallback(async (patch: AgentPatch): Promise<boolean> => {
+    setIsUpdatingCore(true);
+    setError(null);
+    try {
+      const response = await setAgentsCoreSettings(patch);
+      setSettings(response);
+      return true;
+    } catch (updateError) {
+      setError(toErrorMessage(updateError, "Unable to update agents core settings."));
+      return false;
+    } finally {
+      setIsUpdatingCore(false);
+    }
+  }, []);
 
   const onCreateAgent = useCallback(
     async (input: {
@@ -209,6 +186,7 @@ export const useSettingsAgentsSection = ({
       description?: string | null;
       developerInstructions?: string | null;
       renameManagedFile?: boolean;
+      keepDescription?: boolean;
     }): Promise<boolean> => {
       setUpdatingAgentName(input.originalName);
       setError(null);
@@ -229,10 +207,7 @@ export const useSettingsAgentsSection = ({
   );
 
   const onDeleteAgent = useCallback(
-    async (input: {
-      name: string;
-      deleteManagedFile?: boolean;
-    }): Promise<boolean> => {
+    async (input: { name: string; deleteManagedFile?: boolean }): Promise<boolean> => {
       setDeletingAgentName(input.name);
       setError(null);
       try {
@@ -249,36 +224,39 @@ export const useSettingsAgentsSection = ({
     [],
   );
 
-  const onReadAgentConfig = useCallback(async (agentName: string): Promise<string | null> => {
-    setReadingConfigAgentName(agentName);
-    setError(null);
-    try {
-      return await readAgentConfigToml(agentName);
-    } catch (readError) {
-      setError(toErrorMessage(readError, "Unable to read agent config file."));
-      return null;
-    } finally {
-      setReadingConfigAgentName((current) =>
-        current === agentName ? null : current,
-      );
-    }
-  }, []);
+  const onReadAgentConfig = useCallback(
+    async (agentName: string): Promise<string | null> => {
+      setReadingConfigAgentName(agentName);
+      setError(null);
+      try {
+        return await readAgentConfigToml(agentName);
+      } catch (readError) {
+        setError(toErrorMessage(readError, "Unable to read agent config file."));
+        return null;
+      } finally {
+        setReadingConfigAgentName((current) => (current === agentName ? null : current));
+      }
+    },
+    [],
+  );
 
   const onWriteAgentConfig = useCallback(
-    async (agentName: string, content: string): Promise<boolean> => {
+    async (
+      agentName: string,
+      content: string,
+      expectedContent: string,
+    ): Promise<boolean> => {
       setWritingConfigAgentName(agentName);
       setError(null);
       try {
-        await writeAgentConfigToml(agentName, content);
+        await writeAgentConfigToml(agentName, content, expectedContent);
         await refresh();
         return true;
       } catch (writeError) {
         setError(toErrorMessage(writeError, "Unable to write agent config file."));
         return false;
       } finally {
-        setWritingConfigAgentName((current) =>
-          current === agentName ? null : current,
-        );
+        setWritingConfigAgentName((current) => (current === agentName ? null : current));
       }
     },
     [refresh],
@@ -318,7 +296,10 @@ export const useSettingsAgentsSection = ({
         if (!sourceWorkspaceConnected) {
           await connectWorkspace(sourceWorkspaceId);
         }
-        const generated = await generateAgentDescription(sourceWorkspaceId, effectivePromptSeed);
+        const generated = await generateAgentDescription(
+          sourceWorkspaceId,
+          effectivePromptSeed,
+        );
         const nextDescription = generated.description.trim();
         const nextInstructions = generated.developerInstructions.trim();
         if (!nextDescription && !nextInstructions) {
@@ -330,7 +311,9 @@ export const useSettingsAgentsSection = ({
           developerInstructions: nextInstructions,
         };
       } catch (generateError) {
-        setError(toErrorMessage(generateError, "Unable to generate agent configuration."));
+        setError(
+          toErrorMessage(generateError, "Unable to generate agent configuration."),
+        );
         return null;
       } finally {
         setGeneratingDescriptionTarget((current) =>
@@ -351,12 +334,10 @@ export const useSettingsAgentsSection = ({
     readingConfigAgentName,
     writingConfigAgentName,
     error,
-    onRefresh: () => {
-      void refresh();
-    },
-    onSetMultiAgentEnabled,
-    onSetMaxThreads,
-    onSetMaxDepth,
+    onRefresh: refresh,
+    onSetMultiAgentEnabled: (value) => applyCoreSettings({ field: "enabled", value }),
+    onSetMaxThreads: (value) => applyCoreSettings({ field: "maxThreads", value }),
+    onSetMaxDepth: (value) => applyCoreSettings({ field: "maxDepth", value }),
     onCreateAgent,
     onUpdateAgent,
     onDeleteAgent,

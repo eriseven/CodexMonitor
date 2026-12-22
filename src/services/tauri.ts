@@ -147,13 +147,26 @@ export type AgentsSettings = {
   maxThreads: number;
   maxDepth: number;
   agents: AgentSummary[];
+  configuredEnabled?: boolean | null;
+  configuredMaxThreads?: string | null;
+  configuredMaxDepth?: number | null;
+  legacyMaxThreads?: boolean;
+  legacyMultiAgent?: boolean | null;
+  featureFlags?: Record<string, boolean> | null;
 };
 
-export type SetAgentsCoreInput = {
-  multiAgentEnabled: boolean;
-  maxThreads: number;
-  maxDepth: number;
-};
+export type AgentPatch =
+  | { field: "enabled"; value: boolean | null }
+  | { field: "maxThreads"; value: string | null }
+  | { field: "maxDepth"; value: number | null };
+
+export type SetAgentsCoreInput =
+  | AgentPatch
+  | {
+      multiAgentEnabled: boolean;
+      maxThreads: number;
+      maxDepth: number;
+    };
 
 export type CreateAgentInput = {
   name: string;
@@ -170,6 +183,7 @@ export type UpdateAgentInput = {
   description?: string | null;
   developerInstructions?: string | null;
   renameManagedFile?: boolean;
+  keepDescription?: boolean;
 };
 
 export type DeleteAgentInput = {
@@ -193,8 +207,9 @@ async function fileWrite(
   kind: FileKind,
   content: string,
   workspaceId?: string,
+  expectedContent?: string,
 ): Promise<void> {
-  return invoke("file_write", { scope, kind, workspaceId, content });
+  return invoke("file_write", { scope, kind, workspaceId, content, expectedContent });
 }
 
 export async function readImageAsDataUrl(path: string): Promise<string> {
@@ -213,8 +228,11 @@ export async function readGlobalCodexConfigToml(): Promise<GlobalCodexConfigResp
   return fileRead("global", "config");
 }
 
-export async function writeGlobalCodexConfigToml(content: string): Promise<void> {
-  return fileWrite("global", "config", content);
+export async function writeGlobalCodexConfigToml(
+  content: string,
+  expectedContent?: string,
+): Promise<void> {
+  return fileWrite("global", "config", content, undefined, expectedContent);
 }
 
 export async function getAgentsSettings(): Promise<AgentsSettings> {
@@ -246,8 +264,9 @@ export async function readAgentConfigToml(agentName: string): Promise<string> {
 export async function writeAgentConfigToml(
   agentName: string,
   content: string,
+  expectedContent?: string,
 ): Promise<void> {
-  return invoke("write_agent_config_toml", { agentName, content });
+  return invoke("write_agent_config_toml", { agentName, content, expectedContent });
 }
 
 export async function getConfigModel(workspaceId: string): Promise<string | null> {
@@ -753,7 +772,7 @@ export async function getExperimentalFeatureList(
 
 export async function setCodexFeatureFlag(
   featureKey: string,
-  enabled: boolean,
+  enabled: boolean | null,
 ): Promise<void> {
   return invoke("set_codex_feature_flag", { featureKey, enabled });
 }

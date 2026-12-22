@@ -633,6 +633,8 @@ export type AppMention = {
 };
 
 export type ModelOption = {
+  multiAgentVersion?: string | null;
+  supportsPersonality?: boolean | null;
   id: string;
   model: string;
   displayName: string;

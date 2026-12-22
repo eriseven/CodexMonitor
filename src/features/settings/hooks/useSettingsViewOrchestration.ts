@@ -28,6 +28,7 @@ import {
 type UseSettingsViewOrchestrationArgs = {
   workspaceGroups: WorkspaceGroup[];
   groupedWorkspaces: GroupedWorkspaces;
+  activeWorkspaceId?: string | null;
   ungroupedLabel: string;
   reduceTransparency: boolean;
   onToggleTransparency: (value: boolean) => void;
@@ -71,6 +72,7 @@ type UseSettingsViewOrchestrationArgs = {
 export function useSettingsViewOrchestration({
   workspaceGroups,
   groupedWorkspaces,
+  activeWorkspaceId,
   ungroupedLabel,
   reduceTransparency,
   onToggleTransparency,
@@ -106,10 +108,12 @@ export function useSettingsViewOrchestration({
     () => projects.filter((workspace) => (workspace.kind ?? "main") !== "worktree"),
     [projects],
   );
-  const featureWorkspaceId = useMemo(
-    () => projects.find((workspace) => workspace.connected)?.id ?? null,
-    [projects],
-  );
+  const source =
+    projects.find((workspace) => workspace.id === activeWorkspaceId) ??
+    projects.find((workspace) => workspace.connected) ??
+    projects[0];
+  const featureWorkspaceId = source?.connected ? source.id : null;
+  const modelProjects = source ? [source] : [];
 
   const optionKeyLabel = isMacPlatform() ? "Option" : "Alt";
   const metaKeyLabel = isMacPlatform()
@@ -194,7 +198,7 @@ export function useSettingsViewOrchestration({
 
   const codexSectionProps = useSettingsCodexSection({
     appSettings,
-    projects,
+    projects: modelProjects,
     onUpdateAppSettings,
     onRunDoctor,
     onRunCodexUpdate,
@@ -206,13 +210,27 @@ export function useSettingsViewOrchestration({
     models: codexSectionProps.defaultModels,
   });
 
+  const agents = useSettingsAgentsSection({
+    projects: modelProjects,
+    modelOptions: codexSectionProps.defaultModels,
+    modelOptionsLoading: codexSectionProps.defaultModelsLoading,
+    modelOptionsError: codexSectionProps.defaultModelsError,
+  });
   const featuresSectionProps = useSettingsFeaturesSection({
     appSettings,
     featureWorkspaceId,
     onUpdateAppSettings,
+    savedFlags: agents.settings?.featureFlags,
+    configError: agents.error,
+    refreshConfig: agents.onRefresh,
   });
-
-  const agentsSectionProps = useSettingsAgentsSection({ projects });
+  const agentsSectionProps = {
+    ...agents,
+    multiAgentV2: featuresSectionProps.multiAgentV2,
+    legacyRuntime: featuresSectionProps.legacyRuntime,
+    featureError: featuresSectionProps.featureError,
+    remote: featuresSectionProps.remote,
+  };
 
   return {
     aboutSectionProps: {
@@ -272,7 +290,14 @@ export function useSettingsViewOrchestration({
     gitSectionProps,
     serverSectionProps,
     agentsSectionProps,
-    codexSectionProps,
+    codexSectionProps: {
+      ...codexSectionProps,
+      onSaveGlobalConfig: async () => {
+        const saved = await codexSectionProps.onSaveGlobalConfig();
+        if (saved) await agents.onRefresh();
+        return saved;
+      },
+    },
     featuresSectionProps,
   };
 }

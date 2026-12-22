@@ -607,25 +607,90 @@ pub(crate) async fn experimental_feature_list(
 #[tauri::command]
 pub(crate) async fn set_codex_feature_flag(
     feature_key: String,
-    enabled: bool,
+    enabled: serde_json::Value,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
-    if remote_backend::is_remote_mode(&*state).await {
-        remote_backend::call_remote(
-            &*state,
-            app,
-            "set_codex_feature_flag",
-            json!({
-                "featureKey": feature_key,
-                "enabled": enabled
-            }),
-        )
-        .await?;
-        return Ok(());
-    }
+    let enabled: Option<bool> =
+        serde_json::from_value(enabled).map_err(|_| "Invalid enabled value")?;
+    write_feature_for_backend(&state.app_settings, &feature_key, enabled, |params| {
+        remote_backend::call_remote(&state, app, "set_codex_feature_flag", params)
+    })
+    .await
+}
 
-    config::write_feature_enabled(feature_key.as_str(), enabled)
+async fn write_feature_for_backend<F: std::future::Future<Output = Result<Value, String>>>(
+    settings: &tokio::sync::Mutex<crate::types::AppSettings>,
+    key: &str,
+    enabled: Option<bool>,
+    remote: impl FnOnce(Value) -> F,
+) -> Result<(), String> {
+    let current = settings.lock().await;
+    if matches!(current.backend_mode, crate::types::BackendMode::Local) {
+        return config::write_feature_enabled(key, enabled);
+    }
+    drop(current);
+    remote(json!({"featureKey":key,"enabled":enabled}))
+        .await
+        .map(|_| ())
+}
+
+#[cfg(test)]
+mod config_routing_tests {
+    use super::*;
+    use crate::shared::{config_toml_core, settings_core};
+    use crate::types::{AppSettings, BackendMode};
+    use std::fs;
+
+    #[test]
+    fn feature_route_keeps_client_preferences_and_never_falls_back() {
+        let Some(root) = settings_core::tests::isolated(
+            "feature_route_keeps_client_preferences_and_never_falls_back",
+        ) else {
+            return;
+        };
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let remote = root.join("remote");
+            let local_file = root.join("config.toml");
+            let remote_file = remote.join("config.toml");
+            let mut settings = AppSettings::default();
+            settings.backend_mode = BackendMode::Remote;
+            let state = tokio::sync::Mutex::new(settings.clone());
+            let prefs = root.join("settings.json");
+            settings_core::update_app_settings_core(settings.clone(), &state, &prefs)
+                .await
+                .unwrap();
+            assert!(prefs.exists());
+            assert!(!local_file.exists());
+            assert!(!remote_file.exists());
+            write_feature_for_backend(&state, "apps", Some(false), |params| async move {
+                assert_eq!(params, json!({"featureKey":"apps","enabled":false}));
+                config_toml_core::write_feature(&remote, "apps", Some(false))?;
+                Ok(json!({"ok":true}))
+            })
+            .await
+            .unwrap();
+            assert!(!local_file.exists());
+            let saved = fs::read_to_string(&remote_file).unwrap();
+            let failure = write_feature_for_backend(&state, "apps", Some(true), |_| async {
+                Err("disconnected".into())
+            })
+            .await;
+            assert_eq!(failure, Err("disconnected".into()));
+            assert!(!local_file.exists());
+            settings.backend_mode = BackendMode::Local;
+            settings_core::update_app_settings_core(settings, &state, &prefs)
+                .await
+                .unwrap();
+            write_feature_for_backend(&state, "apps", Some(false), |_| async {
+                panic!("unexpected remote call")
+            })
+            .await
+            .unwrap();
+            assert_eq!(fs::read_to_string(local_file).unwrap(), saved);
+            assert_eq!(fs::read_to_string(remote_file).unwrap(), saved);
+        });
+    }
 }
 
 #[tauri::command]
@@ -734,6 +799,7 @@ pub(crate) async fn read_agent_config_toml(
 pub(crate) async fn write_agent_config_toml(
     agent_name: String,
     content: String,
+    expected_content: Option<String>,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
@@ -745,13 +811,18 @@ pub(crate) async fn write_agent_config_toml(
             json!({
                 "agentName": agent_name,
                 "content": content,
+                "expectedContent":expected_content,
             }),
         )
         .await?;
         return Ok(());
     }
 
-    agents_config_core::write_agent_config_toml_core(agent_name.as_str(), content.as_str())
+    agents_config_core::write_agent_config_toml_core(
+        agent_name.as_str(),
+        content.as_str(),
+        expected_content.as_deref(),
+    )
 }
 
 #[tauri::command]

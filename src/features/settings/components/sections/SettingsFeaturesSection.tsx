@@ -1,4 +1,4 @@
-import type { CodexFeature } from "@/types";
+import type { FeatureControl } from "@settings/hooks/useSettingsFeaturesSection";
 import {
   SettingsSection,
   SettingsSubsection,
@@ -31,111 +31,102 @@ const FEATURE_DESCRIPTION_FALLBACKS: Record<string, string> = {
     "Removed elevated Windows sandbox flag kept for backward compatibility.",
   remote_models: "Refresh remote models before AppReady.",
   powershell_utf8: "Enforce UTF-8 output in PowerShell.",
-  enable_request_compression:
-    "Compress streaming request bodies sent to codex-backend.",
+  enable_request_compression: "Compress streaming request bodies sent to codex-backend.",
   apps: "Enable ChatGPT Apps integration.",
   apps_mcp_gateway: "Route Apps MCP calls through the configured gateway.",
   skill_mcp_dependency_install:
     "Allow prompting and installing missing MCP dependencies.",
   skill_env_var_dependency_prompt:
     "Prompt for missing skill environment variable dependencies.",
-  steer: "Enable turn steering capability when supported by Codex.",
-  collaboration_modes: "Enable collaboration mode presets.",
-  personality: "Enable personality selection.",
-  responses_websockets:
-    "Use Responses API WebSocket transport for OpenAI by default.",
+  multi_agent_v2: "V2 takes precedence over agents.enabled.",
+  responses_websockets: "Use Responses API WebSocket transport for OpenAI by default.",
   responses_websockets_v2: "Enable Responses API WebSocket v2 mode.",
 };
 
-function formatFeatureLabel(feature: CodexFeature): string {
-  const displayName = feature.displayName?.trim();
-  if (displayName) {
-    return displayName;
-  }
-  return feature.name
-    .split("_")
-    .filter((part) => part.length > 0)
-    .map((part) => part[0].toUpperCase() + part.slice(1))
-    .join(" ");
+function formatFlag(enabled: boolean) {
+  return enabled ? "On" : "Off";
 }
 
-function featureSubtitle(feature: CodexFeature): string {
-  if (feature.description?.trim()) {
-    return feature.description;
-  }
-  if (feature.announcement?.trim()) {
-    return feature.announcement;
-  }
-  const fallbackDescription = FEATURE_DESCRIPTION_FALLBACKS[feature.name];
-  if (fallbackDescription) {
-    return fallbackDescription;
-  }
-  if (feature.stage === "deprecated") {
-    return "Deprecated feature flag.";
-  }
-  if (feature.stage === "removed") {
-    return "Legacy feature flag kept for backward compatibility.";
-  }
-  return `Feature key: features.${feature.name}`;
+export function FeatureRow({ control }: { control: FeatureControl }) {
+  const { key, saved, runtime, disabled, onChange } = control;
+  const label =
+    runtime?.displayName?.trim() ||
+    key
+      .split("_")
+      .map((part) => part[0]?.toUpperCase() + part.slice(1))
+      .join(" ");
+  const description =
+    runtime?.description ||
+    runtime?.announcement ||
+    FEATURE_DESCRIPTION_FALLBACKS[key] ||
+    `features.${key}`;
+  const differs = runtime && saved != null && saved !== runtime.enabled;
+  return (
+    <SettingsToggleRow
+      title={label}
+      subtitle={
+        <>
+          <span>{description}</span>
+          <div>
+            {runtime
+              ? `${runtime.stage} · Running ${formatFlag(runtime.enabled)} · Default ${formatFlag(runtime.defaultEnabled)}`
+              : "CLI status unknown"}
+          </div>
+          {differs && (
+            <div>
+              {key === "unified_exec" && !saved
+                ? "Codex 0.179.0 may still report Unified Exec on after a restart, even with a saved Off value."
+                : "Reconnect or restart to reload the saved setting. Other overrides may apply."}
+            </div>
+          )}
+        </>
+      }
+    >
+      <select
+        className="settings-select"
+        aria-label={label}
+        disabled={disabled}
+        value={String(saved ?? "")}
+        onChange={(event) =>
+          onChange(event.target.value === "" ? null : event.target.value === "true")
+        }
+      >
+        <option value="">{saved === null ? "Unavailable" : "Inherit"}</option>
+        <option value="true">On</option>
+        <option value="false">Off</option>
+      </select>
+    </SettingsToggleRow>
+  );
 }
 
 export function SettingsFeaturesSection({
   appSettings,
+  remote,
   hasFeatureWorkspace,
-  openConfigError,
   featureError,
+  retryConfig,
   featuresLoading,
-  featureUpdatingKey,
   stableFeatures,
   experimentalFeatures,
-  hasDynamicFeatureRows,
   onOpenConfig,
-  onToggleCodexFeature,
   onUpdateAppSettings,
 }: SettingsFeaturesSectionProps) {
   return (
     <SettingsSection
       title="Features"
-      subtitle="Manage stable and experimental Codex features."
+      subtitle="Selections edit global config.toml. Running values come from the connected CLI. Reconnect or restart to reload changes."
     >
-      <SettingsToggleRow
-        title="Config file"
-        subtitle={`Open the Codex config in ${fileManagerName()}.`}
-      >
-        <button type="button" className="ghost" onClick={onOpenConfig}>
-          {openInFileManagerLabel()}
-        </button>
-      </SettingsToggleRow>
-      {openConfigError && <div className="settings-help">{openConfigError}</div>}
-      <SettingsSubsection
-        title="Stable Features"
-        subtitle="Production-ready features enabled by default."
-      />
-      <SettingsToggleRow
-        title="Personality"
-        subtitle={
-          <>
-            Choose Codex communication style (writes top-level <code>personality</code> in
-            config.toml).
-          </>
-        }
-      >
-        <select
-          id="features-personality-select"
-          className="settings-select"
-          value={appSettings.personality}
-          onChange={(event) =>
-            void onUpdateAppSettings({
-              ...appSettings,
-              personality: event.target.value as (typeof appSettings)["personality"],
-            })
-          }
-          aria-label="Personality"
+      {!remote && (
+        <SettingsToggleRow
+          title="Config file"
+          subtitle={`Open the Codex config in ${fileManagerName()}.`}
         >
-          <option value="friendly">Friendly</option>
-          <option value="pragmatic">Pragmatic</option>
-        </select>
-      </SettingsToggleRow>
+          <button type="button" className="ghost" onClick={onOpenConfig}>
+            {openInFileManagerLabel()}
+          </button>
+        </SettingsToggleRow>
+      )}
+      <SettingsSubsection title="App preferences" />
       <SettingsToggleRow
         title="Pause queued messages when a response is required"
         subtitle="Keep queued messages paused while Codex is waiting for plan accept/changes or your answers."
@@ -151,60 +142,40 @@ export function SettingsFeaturesSection({
           }
         />
       </SettingsToggleRow>
-      {stableFeatures.map((feature) => (
-        <SettingsToggleRow
-          key={feature.name}
-          title={formatFeatureLabel(feature)}
-          subtitle={featureSubtitle(feature)}
-        >
-          <SettingsToggleSwitch
-            pressed={feature.enabled}
-            onClick={() => onToggleCodexFeature(feature)}
-            disabled={featureUpdatingKey === feature.name}
-          />
-        </SettingsToggleRow>
-      ))}
-      {hasFeatureWorkspace &&
-        !featuresLoading &&
-        !featureError &&
-        stableFeatures.length === 0 && (
-        <div className="settings-help">No stable feature flags returned by Codex.</div>
+      {featureError && (
+        <div className="settings-agents-error" role="alert">
+          {featureError}
+        </div>
       )}
-      <SettingsSubsection
-        title="Experimental Features"
-        subtitle="Preview and under-development features."
-      />
-      {experimentalFeatures.map((feature) => (
-        <SettingsToggleRow
-          key={feature.name}
-          title={formatFeatureLabel(feature)}
-          subtitle={featureSubtitle(feature)}
-        >
-          <SettingsToggleSwitch
-            pressed={feature.enabled}
-            onClick={() => onToggleCodexFeature(feature)}
-            disabled={featureUpdatingKey === feature.name}
-          />
-        </SettingsToggleRow>
-      ))}
-      {hasFeatureWorkspace &&
-        !featuresLoading &&
-        !featureError &&
-        hasDynamicFeatureRows &&
-        experimentalFeatures.length === 0 && (
-          <div className="settings-help">
-            No preview or under-development feature flags returned by Codex.
-          </div>
-        )}
+      {retryConfig && (
+        <button type="button" className="ghost" onClick={retryConfig}>
+          Reload config
+        </button>
+      )}
       {featuresLoading && (
         <div className="settings-help">Loading Codex feature flags...</div>
       )}
-      {!hasFeatureWorkspace && !featuresLoading && (
+      {!hasFeatureWorkspace && (
         <div className="settings-help">
           Connect a workspace to load Codex feature flags.
         </div>
       )}
-      {featureError && <div className="settings-help">{featureError}</div>}
+      <SettingsSubsection
+        title="Stable Features"
+        subtitle="Global overrides for stable features."
+      />
+      {stableFeatures.map((control) => (
+        <FeatureRow key={control.key} control={control} />
+      ))}
+      {experimentalFeatures.length > 0 && (
+        <SettingsSubsection
+          title="Experimental Features"
+          subtitle="Preview and under-development features."
+        />
+      )}
+      {experimentalFeatures.map((control) => (
+        <FeatureRow key={control.key} control={control} />
+      ))}
     </SettingsSection>
   );
 }

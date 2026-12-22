@@ -15,6 +15,7 @@ import {
   connectWorkspace,
   getAppBuildType,
   getAgentsSettings,
+  setCodexFeatureFlag,
   getConfigModel,
   getExperimentalFeatureList,
   isMobileRuntime,
@@ -41,6 +42,7 @@ vi.mock("@services/tauri", async () => {
     getConfigModel: vi.fn(),
     getExperimentalFeatureList: vi.fn(),
     getAgentsSettings: vi.fn(),
+    setCodexFeatureFlag: vi.fn(),
     isMobileRuntime: vi.fn(),
     listWorkspaces: vi.fn(),
   };
@@ -62,6 +64,7 @@ listWorkspacesMock.mockResolvedValue([]);
 getAgentsSettingsMock.mockResolvedValue({
   configPath: "/Users/me/.codex/config.toml",
   multiAgentEnabled: false,
+  featureFlags: {},
   maxThreads: 6,
   maxDepth: 1,
   agents: [],
@@ -398,8 +401,8 @@ const renderFeaturesSection = (
     initialSection: "features",
   };
 
-  render(<SettingsView {...props} />);
-  return { onUpdateAppSettings };
+  const view = render(<SettingsView {...props} />);
+  return { onUpdateAppSettings, props, ...view };
 };
 
 const workspace = (
@@ -1691,19 +1694,81 @@ describe("SettingsView Codex defaults", () => {
 });
 
 describe("SettingsView Features", () => {
-  it("updates personality selection", async () => {
-    const onUpdateAppSettings = vi.fn().mockResolvedValue(undefined);
-    renderFeaturesSection({ onUpdateAppSettings });
+  it("leaves personality alone and separates app preferences from saved flags", async () => {
+    const { onUpdateAppSettings } = renderFeaturesSection();
+    await screen.findByText("Background terminal");
+    expect(screen.queryByLabelText("Personality")).toBeNull();
+    expect(onUpdateAppSettings).not.toHaveBeenCalled();
+  });
 
-    fireEvent.change(screen.getByLabelText("Personality"), {
-      target: { value: "pragmatic" },
+  it("recovers after a failed Apps write and rereads the saved value", async () => {
+    vi.mocked(setCodexFeatureFlag).mockRejectedValueOnce("Read-only config");
+    const { onUpdateAppSettings } = renderFeaturesSection({
+      experimentalFeaturesResponse: {
+        data: [{ name: "apps", enabled: true, defaultEnabled: true, stage: "stable" }],
+      },
     });
+    const select = (await screen.findByLabelText("Apps")) as HTMLSelectElement;
+    await waitFor(() => expect(select.disabled).toBe(false));
+    fireEvent.change(select, { target: { value: "false" } });
+    await screen.findByText("Read-only config");
+    expect(select.value).toBe("");
+    getAgentsSettingsMock.mockResolvedValueOnce({
+      configPath: "config.toml",
+      agents: [],
+      multiAgentEnabled: true,
+      maxDepth: 1,
+      maxThreads: 6,
+      featureFlags: { apps: false },
+    });
+    fireEvent.change(select, { target: { value: "false" } });
+    await waitFor(() => expect(select.value).toBe("false"));
+    expect(setCodexFeatureFlag).toHaveBeenLastCalledWith("apps", false);
+    expect(onUpdateAppSettings).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(/Reconnect or restart to reload the saved setting/),
+    ).toBeTruthy();
+    fireEvent.change(select, { target: { value: "" } });
+    await waitFor(() => expect(select.value).toBe(""));
+    expect(setCodexFeatureFlag).toHaveBeenLastCalledWith("apps", null);
+  });
 
-    await waitFor(() => {
-      expect(onUpdateAppSettings).toHaveBeenCalledWith(
-        expect.objectContaining({ personality: "pragmatic" }),
-      );
-    });
+  it("drops late local settings when the selected backend changes", async () => {
+    let resolve!: (value: Awaited<ReturnType<typeof getAgentsSettings>>) => void;
+    getAgentsSettingsMock.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const { props, rerender } = renderFeaturesSection();
+    const remote = {
+      configPath: "remote",
+      agents: [],
+      maxDepth: 1,
+      maxThreads: 6,
+      multiAgentEnabled: false,
+      configuredEnabled: false,
+      featureFlags: { apps: false, multi_agent_v2: true },
+    };
+    getAgentsSettingsMock.mockResolvedValueOnce(remote);
+    rerender(
+      <SettingsView
+        {...props}
+        appSettings={{ ...props.appSettings, backendMode: "remote" }}
+      />,
+    );
+    await waitFor(() =>
+      expect((screen.getByLabelText("Apps") as HTMLSelectElement).value).toBe("false"),
+    );
+    await act(async () => resolve({ ...remote, featureFlags: { apps: true } }));
+    expect((screen.getByLabelText("Apps") as HTMLSelectElement).value).toBe("false");
+    expect(screen.queryByLabelText("Multi Agent V2")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Agents" }));
+    expect(screen.getByText(/alone cannot disable subagents/)).toBeTruthy();
+    expect((screen.getByLabelText("Multi Agent V2") as HTMLSelectElement).value).toBe(
+      "true",
+    );
+    expect(screen.queryByText(/Open in Finder|Show in Finder/)).toBeNull();
   });
 
   it("hides steer mode dynamic feature row", async () => {
@@ -1760,13 +1825,23 @@ describe("SettingsView Features", () => {
     const terminalRow = terminalTitle.closest(".settings-toggle-row");
     expect(terminalRow).not.toBeNull();
 
-    const toggle = within(terminalRow as HTMLElement).getByRole("button");
-    fireEvent.click(toggle);
+    const toggle = within(terminalRow as HTMLElement).getByRole("combobox");
+    getAgentsSettingsMock.mockResolvedValueOnce({
+      configPath: "config.toml",
+      agents: [],
+      multiAgentEnabled: true,
+      maxDepth: 1,
+      maxThreads: 6,
+      featureFlags: { unified_exec: false },
+    });
+    fireEvent.change(toggle, { target: { value: "false" } });
+    await screen.findByText(/still report Unified Exec on/);
+    expect((toggle as HTMLSelectElement).value).toBe("false");
+    expect(screen.getByText("stable · Running On · Default On")).toBeTruthy();
 
     await waitFor(() => {
-      expect(onUpdateAppSettings).toHaveBeenCalledWith(
-        expect.objectContaining({ unifiedExecEnabled: false }),
-      );
+      expect(setCodexFeatureFlag).toHaveBeenCalledWith("unified_exec", false);
+      expect(onUpdateAppSettings).not.toHaveBeenCalled();
     });
   });
 
@@ -1835,7 +1910,7 @@ describe("SettingsView Composer", () => {
     });
   });
 
-  it("disables steer follow-up behavior when steer is unavailable", async () => {
+  it("keeps Queue and Steer available despite legacy steerEnabled=false", async () => {
     const onUpdateAppSettings = vi.fn().mockResolvedValue(undefined);
     renderComposerSection({
       onUpdateAppSettings,
@@ -1846,16 +1921,15 @@ describe("SettingsView Composer", () => {
     });
 
     const steerOption = screen.getByRole("radio", { name: "Steer" });
-    expect(steerOption.hasAttribute("disabled")).toBe(true);
+    expect(steerOption.hasAttribute("disabled")).toBe(false);
     expect(
-      screen.getByText(
-        "Steer is unavailable in the current Codex config. Follow-ups will queue.",
-      ),
-    ).not.toBeNull();
-
+      (screen.getByRole("radio", { name: "Queue" }) as HTMLInputElement).checked,
+    ).toBe(true);
     fireEvent.click(steerOption);
     await waitFor(() => {
-      expect(onUpdateAppSettings).not.toHaveBeenCalled();
+      expect(onUpdateAppSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ followUpMessageBehavior: "steer" }),
+      );
     });
   });
 });

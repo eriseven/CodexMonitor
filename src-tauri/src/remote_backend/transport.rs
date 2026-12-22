@@ -14,7 +14,7 @@ use super::protocol::{parse_incoming_line, IncomingMessage, DISCONNECTED_MESSAGE
 pub(crate) type PendingMap = HashMap<u64, oneshot::Sender<Result<Value, String>>>;
 const OUTBOUND_QUEUE_CAPACITY: usize = 512;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RemoteTransportConfig {
     Tcp {
         host: String,

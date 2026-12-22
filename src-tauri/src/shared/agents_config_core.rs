@@ -7,20 +7,12 @@ use toml_edit::{value, Document, Item, Table};
 use crate::codex::home as codex_home;
 use crate::shared::config_toml_core;
 
-pub(crate) const DEFAULT_AGENT_MAX_THREADS: u32 = 6;
-pub(crate) const DEFAULT_AGENT_MAX_DEPTH: u32 = 1;
-const MIN_AGENT_MAX_THREADS: u32 = 1;
-const MAX_AGENT_MAX_THREADS: u32 = 12;
-const MIN_AGENT_MAX_DEPTH: u32 = 1;
-const MAX_AGENT_MAX_DEPTH: u32 = 4;
+// Numeric fallbacks are retained for legacy clients only.
+const DEFAULT_AGENT_MAX_THREADS: i64 = 6;
+const DEFAULT_AGENT_MAX_DEPTH: i64 = 1;
+const CONCURRENCY: &str = "max_concurrent_threads_per_session";
+const LEGACY_CONCURRENCY: &str = "max_threads";
 const MANAGED_AGENTS_DIR: &str = "agents";
-const TEMPLATE_BLANK: &str = "blank";
-const DEFAULT_AGENT_MODEL: &str = "gpt-5-codex";
-const DEFAULT_REASONING_EFFORT: &str = "medium";
-
-const fn default_agent_max_depth() -> u32 {
-    DEFAULT_AGENT_MAX_DEPTH
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -39,18 +31,39 @@ pub(crate) struct AgentSummaryDto {
 pub(crate) struct AgentsSettingsDto {
     pub config_path: String,
     pub multi_agent_enabled: bool,
-    pub max_threads: u32,
-    pub max_depth: u32,
+    pub max_threads: i64,
+    pub max_depth: i64,
+    pub configured_enabled: Option<bool>,
+    // Decimal text prevents JS from rounding large valid TOML integers.
+    pub configured_max_threads: Option<String>,
+    pub configured_max_depth: Option<i64>,
+    #[serde(default)]
+    pub legacy_max_threads: bool,
+    pub legacy_multi_agent: Option<bool>,
+    pub feature_flags: Option<std::collections::BTreeMap<String, bool>>,
     pub agents: Vec<AgentSummaryDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct SetAgentsCoreInput {
-    pub multi_agent_enabled: bool,
-    pub max_threads: u32,
-    #[serde(default = "default_agent_max_depth")]
-    pub max_depth: u32,
+pub(crate) enum AgentField {
+    Enabled,
+    MaxThreads,
+    MaxDepth,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged, deny_unknown_fields, rename_all_fields = "camelCase")]
+pub(crate) enum SetAgentsCoreInput {
+    Patch {
+        field: AgentField,
+        value: serde_json::Value,
+    },
+    Legacy {
+        multi_agent_enabled: bool,
+        max_threads: i64,
+        max_depth: Option<i64>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -72,6 +85,7 @@ pub(crate) struct UpdateAgentInput {
     pub description: Option<String>,
     pub developer_instructions: Option<String>,
     pub rename_managed_file: Option<bool>,
+    pub keep_description: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -83,21 +97,48 @@ pub(crate) struct DeleteAgentInput {
 
 pub(crate) fn get_agents_settings_core() -> Result<AgentsSettingsDto, String> {
     let codex_home = resolve_codex_home()?;
+    let _guard = config_toml_core::lock_config()?;
+    read_settings_at(&codex_home)
+}
+
+fn read_settings_at(codex_home: &Path) -> Result<AgentsSettingsDto, String> {
     let config_path = codex_home.join("config.toml");
     let config_path_string = config_path
         .to_str()
         .ok_or_else(|| "Unable to resolve CODEX_HOME".to_string())?
         .to_string();
 
-    let (_, document) = config_toml_core::load_global_config_document(&codex_home)?;
+    let (_, document) = config_toml_core::load_for_edit(codex_home)?;
+    let configured_enabled = agent_key(&document, "enabled").and_then(Item::as_bool);
+    let configured_max_threads = thread_limit(&document).map(|value| value.to_string());
+    let configured_max_depth = agent_key(&document, "max_depth").and_then(Item::as_integer);
+    let legacy_max_threads = agent_key(&document, LEGACY_CONCURRENCY).is_some();
+    let legacy_multi_agent = config_toml_core::read_feature_flag(&document, "multi_agent");
+    let mut flags = std::collections::BTreeMap::new();
+    if let Some(features) = document.get("features").and_then(Item::as_table_like) {
+        for (key, item) in features.iter() {
+            if !config_toml_core::obsolete_feature(key) {
+                if let Some(flag) = item.as_bool() {
+                    flags.insert(key.to_owned(), flag);
+                }
+            }
+        }
+    }
+
     let multi_agent_enabled = read_multi_agent_enabled(&document);
     let max_threads = read_max_threads(&document);
     let max_depth = read_max_depth(&document);
-    let mut agents = collect_agents(&codex_home, &document);
+    let mut agents = collect_agents(codex_home, &document);
     agents.sort_by(|left, right| left.name.cmp(&right.name));
 
     Ok(AgentsSettingsDto {
         config_path: config_path_string,
+        configured_enabled,
+        configured_max_threads,
+        configured_max_depth,
+        legacy_max_threads,
+        legacy_multi_agent,
+        feature_flags: Some(flags),
         multi_agent_enabled,
         max_threads,
         max_depth,
@@ -108,21 +149,84 @@ pub(crate) fn get_agents_settings_core() -> Result<AgentsSettingsDto, String> {
 pub(crate) fn set_agents_core_settings_core(
     input: SetAgentsCoreInput,
 ) -> Result<AgentsSettingsDto, String> {
-    validate_max_threads(input.max_threads)?;
-    validate_max_depth(input.max_depth)?;
-
     let codex_home = resolve_codex_home()?;
-    let (_, mut document) = config_toml_core::load_global_config_document(&codex_home)?;
+    let _guard = config_toml_core::lock_config()?;
+    let (original, mut document) = config_toml_core::load_for_edit(&codex_home)?;
+    match input {
+        SetAgentsCoreInput::Patch { field, value } => {
+            patch_agent_field(&mut document, field, value)?
+        }
+        SetAgentsCoreInput::Legacy {
+            multi_agent_enabled,
+            max_threads,
+            max_depth,
+        } => {
+            patch_agent_field(
+                &mut document,
+                AgentField::Enabled,
+                multi_agent_enabled.into(),
+            )?;
+            patch_agent_field(&mut document, AgentField::MaxThreads, max_threads.into())?;
+            if let Some(depth) = max_depth {
+                patch_agent_field(&mut document, AgentField::MaxDepth, depth.into())?;
+            }
+        }
+    }
+    config_toml_core::persist_global_config_document(&codex_home, &document, &original)?;
+    read_settings_at(&codex_home)
+}
 
-    let features = config_toml_core::ensure_table(&mut document, "features")?;
-    features["multi_agent"] = value(input.multi_agent_enabled);
-
-    let agents = config_toml_core::ensure_table(&mut document, "agents")?;
-    agents["max_threads"] = value(input.max_threads as i64);
-    agents["max_depth"] = value(input.max_depth as i64);
-
-    config_toml_core::persist_global_config_document(&codex_home, &document)?;
-    get_agents_settings_core()
+fn patch_agent_field(
+    document: &mut Document,
+    field: AgentField,
+    raw: serde_json::Value,
+) -> Result<(), String> {
+    if raw.is_null() && !document.contains_key("agents") {
+        return Ok(());
+    }
+    let agents = config_toml_core::ensure_table(document, "agents")?;
+    let key = match field {
+        AgentField::Enabled => "enabled",
+        AgentField::MaxDepth => "max_depth",
+        AgentField::MaxThreads => {
+            if let Some((old_key, item)) = agents.remove_entry(LEGACY_CONCURRENCY) {
+                let mut key = toml_edit::Key::new(CONCURRENCY);
+                *key.decor_mut() = old_key.decor().clone();
+                agents.insert_formatted(&key, item);
+            }
+            CONCURRENCY
+        }
+    };
+    if raw.is_null() {
+        if let Some(item) = agents.get(key) {
+            let valid = match field {
+                AgentField::Enabled => item.is_bool(),
+                _ => item.is_integer(),
+            };
+            if !valid {
+                return Err(format!("Invalid agents.{key} in config.toml"));
+            }
+            config_toml_core::remove_override(document, "agents", key);
+        }
+        return Ok(());
+    }
+    let next = match field {
+        AgentField::Enabled => value(raw.as_bool().ok_or("agents.enabled must be boolean")?),
+        AgentField::MaxDepth => {
+            let depth = raw.as_i64().ok_or("agents.max_depth must be an integer")?;
+            validate_max_depth(depth)?;
+            value(depth)
+        }
+        AgentField::MaxThreads => {
+            let threads = raw
+                .as_i64()
+                .or_else(|| raw.as_str()?.parse::<i64>().ok())
+                .ok_or("Expected a positive integer within TOML range")?;
+            validate_max_threads(threads)?;
+            value(threads)
+        }
+    };
+    config_toml_core::set_scalar(agents, key, next)
 }
 
 pub(crate) fn create_agent_core(input: CreateAgentInput) -> Result<AgentsSettingsDto, String> {
@@ -131,7 +235,8 @@ pub(crate) fn create_agent_core(input: CreateAgentInput) -> Result<AgentsSetting
     let developer_instructions = normalize_optional_string(input.developer_instructions.as_deref());
 
     let codex_home = resolve_codex_home()?;
-    let (_, mut document) = config_toml_core::load_global_config_document(&codex_home)?;
+    let _guard = config_toml_core::lock_config()?;
+    let (original, mut document) = config_toml_core::load_for_edit(&codex_home)?;
 
     {
         let agents = config_toml_core::ensure_table(&mut document, "agents")?;
@@ -154,25 +259,39 @@ pub(crate) fn create_agent_core(input: CreateAgentInput) -> Result<AgentsSetting
         input.reasoning_effort.as_deref(),
         developer_instructions.as_deref(),
     );
-    std::fs::write(&target_path, template_content)
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target_path)
         .map_err(|err| format!("Failed to create agent config file: {err}"))?;
+    if let Err(err) = file
+        .write_all(template_content.as_bytes())
+        .and_then(|_| file.sync_all())
+    {
+        drop(file);
+        let _ = std::fs::remove_file(&target_path);
+        return Err(format!("Failed to write agent config file: {err}"));
+    }
+    drop(file);
 
     {
         let agents = config_toml_core::ensure_table(&mut document, "agents")?;
         let mut role = Table::new();
-        if let Some(desc) = description {
-            role["description"] = value(desc);
-        }
+        // The CLI ignores a role without a description in either layer.
+        role["description"] = value(description.unwrap_or_else(|| name.clone()));
         role["config_file"] = value(pathbuf_to_string(&relative_config_path)?);
         agents[&name] = Item::Table(role);
     }
 
-    if let Err(err) = config_toml_core::persist_global_config_document(&codex_home, &document) {
+    if let Err(err) =
+        config_toml_core::persist_global_config_document(&codex_home, &document, &original)
+    {
         let _ = std::fs::remove_file(&target_path);
         return Err(err);
     }
 
-    get_agents_settings_core()
+    read_settings_at(&codex_home)
 }
 
 pub(crate) fn update_agent_core(input: UpdateAgentInput) -> Result<AgentsSettingsDto, String> {
@@ -184,7 +303,8 @@ pub(crate) fn update_agent_core(input: UpdateAgentInput) -> Result<AgentsSetting
     let rename_managed_file = input.rename_managed_file.unwrap_or(true);
 
     let codex_home = resolve_codex_home()?;
-    let (_, mut document) = config_toml_core::load_global_config_document(&codex_home)?;
+    let _guard = config_toml_core::lock_config()?;
+    let (original, mut document) = config_toml_core::load_for_edit(&codex_home)?;
 
     let mut maybe_renamed_paths: Option<(PathBuf, PathBuf)> = None;
     let mut maybe_config_content_backup: Option<(PathBuf, Option<Vec<u8>>)> = None;
@@ -195,12 +315,29 @@ pub(crate) fn update_agent_core(input: UpdateAgentInput) -> Result<AgentsSetting
             return Err(format!("agent '{name}' already exists"));
         }
 
-        let Some(existing_item) = agents.remove(&original_name) else {
+        let Some(existing_item) = agents.get(&original_name) else {
             return Err(format!("agent '{original_name}' not found"));
         };
 
-        let mut next_config_file = read_role_config_file(&existing_item);
-        let mut role = clone_role_table(&existing_item)?;
+        let mut next_config_file = read_role_config_file(existing_item);
+        let mut role = clone_role_table(existing_item)?;
+        let shared_file = next_config_file
+            .as_deref()
+            .is_some_and(|path| agent_file_is_shared(agents, &original_name, path));
+        if shared_file
+            && (developer_instructions_input.is_some()
+                || (rename_managed_file && name != original_name))
+        {
+            return Err(
+                "Another role uses this file. Keep the existing file and edit only role metadata."
+                    .into(),
+            );
+        }
+        if !input.keep_description.unwrap_or(false) {
+            // Clearing the description uses the same fallback as creating a role.
+            let desc = description.as_deref().unwrap_or(&name);
+            config_toml_core::set_scalar(&mut role, "description", value(desc))?;
+        }
 
         if rename_managed_file && name != original_name {
             if let Some(old_value) = next_config_file.as_deref() {
@@ -233,15 +370,8 @@ pub(crate) fn update_agent_core(input: UpdateAgentInput) -> Result<AgentsSetting
             }
         }
 
-        if let Some(desc) = description {
-            role["description"] = value(desc);
-        } else {
-            let _ = role.remove("description");
-        }
         if let Some(config_file) = next_config_file.as_deref() {
-            role["config_file"] = value(config_file);
-        } else {
-            let _ = role.remove("config_file");
+            config_toml_core::set_scalar(&mut role, "config_file", value(config_file))?;
         }
 
         if developer_instructions_input.is_some() {
@@ -286,10 +416,19 @@ pub(crate) fn update_agent_core(input: UpdateAgentInput) -> Result<AgentsSetting
             }
         }
 
-        agents[&name] = Item::Table(role);
+        if name != original_name {
+            let (key, _) = agents.remove_entry(&original_name).expect("role exists");
+            let mut renamed = toml_edit::Key::new(&name);
+            *renamed.decor_mut() = key.decor().clone();
+            agents.insert_formatted(&renamed, Item::Table(role));
+        } else {
+            agents[&name] = Item::Table(role);
+        }
     }
 
-    if let Err(err) = config_toml_core::persist_global_config_document(&codex_home, &document) {
+    if let Err(err) =
+        config_toml_core::persist_global_config_document(&codex_home, &document, &original)
+    {
         if let Some((path, backup)) = maybe_config_content_backup {
             match backup {
                 Some(bytes) => {
@@ -310,7 +449,7 @@ pub(crate) fn update_agent_core(input: UpdateAgentInput) -> Result<AgentsSetting
         return Err(err);
     }
 
-    get_agents_settings_core()
+    read_settings_at(&codex_home)
 }
 
 pub(crate) fn delete_agent_core(input: DeleteAgentInput) -> Result<AgentsSettingsDto, String> {
@@ -318,14 +457,19 @@ pub(crate) fn delete_agent_core(input: DeleteAgentInput) -> Result<AgentsSetting
     let delete_managed_file = input.delete_managed_file.unwrap_or(false);
 
     let codex_home = resolve_codex_home()?;
-    let (_, mut document) = config_toml_core::load_global_config_document(&codex_home)?;
+    let _guard = config_toml_core::lock_config()?;
+    let (original, mut document) = config_toml_core::load_for_edit(&codex_home)?;
 
     let removed_config_file = {
         let agents = config_toml_core::ensure_table(&mut document, "agents")?;
         let Some(existing_item) = agents.remove(&name) else {
             return Err(format!("agent '{name}' not found"));
         };
+        if !existing_item.is_table_like() {
+            return Err("Expected an agent role table".into());
+        }
         read_role_config_file(&existing_item)
+            .filter(|path| !agent_file_is_shared(agents, &name, path))
     };
 
     let mut deleted_config_backup: Option<(PathBuf, Vec<u8>)> = None;
@@ -346,7 +490,7 @@ pub(crate) fn delete_agent_core(input: DeleteAgentInput) -> Result<AgentsSetting
     }
 
     if let Err(persist_error) =
-        config_toml_core::persist_global_config_document(&codex_home, &document)
+        config_toml_core::persist_global_config_document(&codex_home, &document, &original)
     {
         if let Some((path, backup)) = deleted_config_backup {
             if let Err(restore_error) = std::fs::write(&path, backup) {
@@ -361,10 +505,11 @@ pub(crate) fn delete_agent_core(input: DeleteAgentInput) -> Result<AgentsSetting
         return Err(persist_error);
     }
 
-    get_agents_settings_core()
+    read_settings_at(&codex_home)
 }
 
 pub(crate) fn read_agent_config_toml_core(agent_name: &str) -> Result<String, String> {
+    let _guard = config_toml_core::lock_config()?;
     let (codex_home, relative_path) = resolve_managed_agent_config_relative_path(agent_name)?;
     let path = resolve_safe_managed_abs_path_for_read(&codex_home, &relative_path)?;
     if !path.exists() {
@@ -373,10 +518,27 @@ pub(crate) fn read_agent_config_toml_core(agent_name: &str) -> Result<String, St
     std::fs::read_to_string(path).map_err(|err| format!("Failed to read agent config file: {err}"))
 }
 
-pub(crate) fn write_agent_config_toml_core(agent_name: &str, content: &str) -> Result<(), String> {
+pub(crate) fn write_agent_config_toml_core(
+    agent_name: &str,
+    content: &str,
+    expected_content: Option<&str>,
+) -> Result<(), String> {
+    let _guard = config_toml_core::lock_config()?;
     let (codex_home, relative_path) = resolve_managed_agent_config_relative_path(agent_name)?;
     let path = resolve_safe_managed_abs_path_for_write(&codex_home, &relative_path)?;
-    std::fs::write(path, content).map_err(|err| format!("Failed to write agent config file: {err}"))
+    let current = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(format!("Failed to read agent config file: {err}")),
+    };
+    if expected_content.is_some_and(|expected| expected != current) {
+        return Err("Agent config changed. Reopen the file before saving.".into());
+    }
+    if current == content {
+        return Ok(());
+    }
+    parse_agent_config_document(content)?;
+    crate::files::io::replace_config_file(&path, content.as_bytes())
 }
 
 fn resolve_codex_home() -> Result<PathBuf, String> {
@@ -384,43 +546,30 @@ fn resolve_codex_home() -> Result<PathBuf, String> {
         .ok_or_else(|| "Unable to resolve CODEX_HOME".to_string())
 }
 
+fn agent_key<'a>(document: &'a Document, key: &str) -> Option<&'a Item> {
+    document.get("agents")?.as_table_like()?.get(key)
+}
+
 fn read_multi_agent_enabled(document: &Document) -> bool {
-    read_feature_flag(document, "multi_agent").unwrap_or(false)
+    agent_key(document, "enabled")
+        .and_then(Item::as_bool)
+        .or_else(|| config_toml_core::read_feature_flag(document, "multi_agent"))
+        .unwrap_or(true)
 }
 
-fn read_feature_flag(document: &Document, key: &str) -> Option<bool> {
-    config_toml_core::read_feature_flag(document, key)
-}
-
-fn read_max_threads(document: &Document) -> u32 {
-    let raw = document
-        .get("agents")
-        .and_then(Item::as_table_like)
-        .and_then(|table| table.get("max_threads"))
+fn thread_limit(document: &Document) -> Option<i64> {
+    agent_key(document, CONCURRENCY)
+        .or_else(|| agent_key(document, LEGACY_CONCURRENCY))
         .and_then(Item::as_integer)
-        .unwrap_or(DEFAULT_AGENT_MAX_THREADS as i64);
-    if raw < MIN_AGENT_MAX_THREADS as i64 {
-        return DEFAULT_AGENT_MAX_THREADS;
-    }
-    u32::try_from(raw)
-        .ok()
-        .filter(|value| *value <= MAX_AGENT_MAX_THREADS)
-        .unwrap_or(DEFAULT_AGENT_MAX_THREADS)
 }
 
-fn read_max_depth(document: &Document) -> u32 {
-    let raw = document
-        .get("agents")
-        .and_then(Item::as_table_like)
-        .and_then(|table| table.get("max_depth"))
+fn read_max_threads(document: &Document) -> i64 {
+    thread_limit(document).unwrap_or(DEFAULT_AGENT_MAX_THREADS)
+}
+
+fn read_max_depth(document: &Document) -> i64 {
+    agent_key(document, "max_depth")
         .and_then(Item::as_integer)
-        .unwrap_or(DEFAULT_AGENT_MAX_DEPTH as i64);
-    if raw < MIN_AGENT_MAX_DEPTH as i64 {
-        return DEFAULT_AGENT_MAX_DEPTH;
-    }
-    u32::try_from(raw)
-        .ok()
-        .filter(|value| *value <= MAX_AGENT_MAX_DEPTH)
         .unwrap_or(DEFAULT_AGENT_MAX_DEPTH)
 }
 
@@ -520,6 +669,9 @@ fn normalize_agent_lookup_name(raw_name: &str) -> Result<String, String> {
     if name.is_empty() {
         return Err("agent name is required".to_string());
     }
+    if is_reserved_agents_key(name) {
+        return Err("agent name is reserved".into());
+    }
     Ok(name.to_string())
 }
 
@@ -532,38 +684,39 @@ fn normalize_optional_string(raw: Option<&str>) -> Option<String> {
     }
 }
 
-fn validate_max_threads(value: u32) -> Result<(), String> {
-    if (MIN_AGENT_MAX_THREADS..=MAX_AGENT_MAX_THREADS).contains(&value) {
-        Ok(())
-    } else {
-        Err(format!(
-            "agents.max_threads must be between {} and {}",
-            MIN_AGENT_MAX_THREADS, MAX_AGENT_MAX_THREADS
-        ))
+fn validate_max_threads(value: i64) -> Result<(), String> {
+    if value < 1 {
+        return Err(format!("agents.{CONCURRENCY} must be a positive integer"));
     }
+    Ok(())
 }
 
-fn validate_max_depth(value: u32) -> Result<(), String> {
-    if (MIN_AGENT_MAX_DEPTH..=MAX_AGENT_MAX_DEPTH).contains(&value) {
-        Ok(())
-    } else {
-        Err(format!(
-            "agents.max_depth must be between {} and {}",
-            MIN_AGENT_MAX_DEPTH, MAX_AGENT_MAX_DEPTH
-        ))
-    }
+fn validate_max_depth(value: i64) -> Result<(), String> {
+    i32::try_from(value)
+        .map(|_| ())
+        .map_err(|_| "agents.max_depth must be a signed 32-bit integer".into())
 }
 
 fn is_reserved_agents_key(name: &str) -> bool {
-    name == "max_threads" || name == "max_depth"
+    matches!(
+        name,
+        "enabled"
+            | CONCURRENCY
+            | LEGACY_CONCURRENCY
+            | "max_depth"
+            | "default_subagent_model"
+            | "default_subagent_reasoning_effort"
+            | "job_max_runtime_seconds"
+            | "interrupt_message"
+    )
 }
 
 fn has_agent_name_conflict(agents: &Table, name: &str, excluding: Option<&str>) -> bool {
     if is_reserved_agents_key(name) {
         return true;
     }
-    agents.iter().any(|(existing_name, item)| {
-        if is_reserved_agents_key(existing_name) || !item.is_table_like() {
+    agents.iter().any(|(existing_name, _)| {
+        if is_reserved_agents_key(existing_name) {
             return false;
         }
         if let Some(excluding_name) = excluding {
@@ -576,6 +729,9 @@ fn has_agent_name_conflict(agents: &Table, name: &str, excluding: Option<&str>) 
 }
 
 fn clone_role_table(item: &Item) -> Result<Table, String> {
+    if let Some(table) = item.as_table() {
+        return Ok(table.clone());
+    }
     let Some(table_like) = item.as_table_like() else {
         return Err("agent role must be a TOML table".to_string());
     };
@@ -591,6 +747,20 @@ fn read_role_description(item: &Item) -> Option<String> {
         .and_then(|table| table.get("description"))
         .and_then(Item::as_str)
         .and_then(|value| normalize_optional_string(Some(value)))
+}
+
+fn agent_file_is_shared(agents: &Table, name: &str, file: &str) -> bool {
+    let Some(path) = managed_relative_path_from_config(file) else {
+        return false;
+    };
+    agents.iter().any(|(other, role)| {
+        other != name
+            && read_role_config_file(role)
+                .as_deref()
+                .and_then(managed_relative_path_from_config)
+                .as_ref()
+                == Some(&path)
+    })
 }
 
 fn read_role_config_file(item: &Item) -> Option<String> {
@@ -749,9 +919,12 @@ fn parse_agent_config_document(contents: &str) -> Result<Document, String> {
     if contents.trim().is_empty() {
         return Ok(Document::new());
     }
-    contents
-        .parse::<Document>()
-        .map_err(|err| format!("Failed to parse agent config file: {err}"))
+    contents.parse::<Document>().map_err(|err| {
+        format!(
+            "Failed to parse agent config file at byte {}",
+            err.span().map_or(0, |s| s.start)
+        )
+    })
 }
 
 fn upsert_developer_instructions_in_agent_config_file(
@@ -779,10 +952,15 @@ fn upsert_developer_instructions_in_agent_config_file(
         ""
     };
     let mut document = parse_agent_config_document(existing)?;
+    let before = document.to_string();
 
     if let Some(value_raw) = developer_instructions {
         if let Some(value_normalized) = normalize_optional_string(Some(value_raw)) {
-            document["developer_instructions"] = value(value_normalized);
+            config_toml_core::set_scalar(
+                document.as_table_mut(),
+                "developer_instructions",
+                value(value_normalized),
+            )?;
         } else {
             let _ = document.remove("developer_instructions");
         }
@@ -791,48 +969,35 @@ fn upsert_developer_instructions_in_agent_config_file(
     }
 
     let mut rendered = document.to_string();
+    if rendered == before {
+        return Ok(previous);
+    }
     if !rendered.ends_with('\n') {
         rendered.push('\n');
     }
-    std::fs::write(path, rendered)
-        .map_err(|err| format!("Failed to update agent config file: {err}"))?;
+    crate::files::io::replace_config_file(path, rendered.as_bytes())?;
     Ok(previous)
 }
 
 fn build_template_content(
-    template: Option<&str>,
+    _template: Option<&str>,
     model: Option<&str>,
     reasoning_effort: Option<&str>,
     developer_instructions: Option<&str>,
 ) -> String {
-    let template = template.map(str::trim).unwrap_or(TEMPLATE_BLANK);
-    let model = normalize_optional_string(model).unwrap_or_else(|| DEFAULT_AGENT_MODEL.to_string());
-    let reasoning_effort = normalize_optional_string(reasoning_effort)
-        .unwrap_or_else(|| DEFAULT_REASONING_EFFORT.to_string());
     let mut overrides = Document::new();
-    overrides["model"] = value(model.as_str());
-    if !reasoning_effort.is_empty() {
-        overrides["model_reasoning_effort"] = value(reasoning_effort.as_str());
+    if let Some(model) = normalize_optional_string(model) {
+        overrides["model"] = value(model);
+    }
+    if let Some(effort) = normalize_optional_string(reasoning_effort) {
+        overrides["model_reasoning_effort"] = value(effort);
     }
     if let Some(instructions) = developer_instructions {
         if let Some(normalized) = normalize_optional_string(Some(instructions)) {
             overrides["developer_instructions"] = value(normalized);
         }
     }
-    match template {
-        TEMPLATE_BLANK => {
-            let mut rendered = String::from("# Agent-specific overrides\n");
-            rendered.push_str(overrides.to_string().as_str());
-            rendered.push('\n');
-            rendered
-        }
-        _ => {
-            let mut rendered = String::from("# Agent-specific overrides\n");
-            rendered.push_str(overrides.to_string().as_str());
-            rendered.push('\n');
-            rendered
-        }
-    }
+    format!("# Agent-specific overrides\n{overrides}")
 }
 
 fn pathbuf_to_string(path: &Path) -> Result<String, String> {
@@ -973,19 +1138,38 @@ mod tests {
     }
 
     #[test]
-    fn validate_max_threads_enforces_upper_bound() {
+    fn validate_max_threads_requires_positive_integer() {
         assert!(validate_max_threads(12).is_ok());
-        assert!(validate_max_threads(13).is_err());
+        assert!(validate_max_threads(16).is_ok());
+        assert!(validate_max_threads(0).is_err());
+        assert!(validate_max_threads(-1).is_err());
     }
 
     #[test]
     fn validate_max_depth_enforces_upper_bound() {
         assert!(validate_max_depth(4).is_ok());
-        assert!(validate_max_depth(5).is_err());
+        assert!(validate_max_depth(5).is_ok());
+        assert!(validate_max_depth(i32::MAX as i64 + 1).is_err());
+        assert!(validate_max_depth(i32::MIN as i64 - 1).is_err());
     }
 
     #[test]
     fn collect_agents_ignores_reserved_keys() {
+        for key in [
+            "enabled",
+            "max_threads",
+            "max_concurrent_threads_per_session",
+            "max_depth",
+            "default_subagent_model",
+            "default_subagent_reasoning_effort",
+            "job_max_runtime_seconds",
+            "interrupt_message",
+        ] {
+            assert!(normalize_agent_lookup_name(key).is_err());
+            assert!(normalize_agent_name(key).is_err());
+            let doc = format!("[agents.{key}]").parse().unwrap();
+            assert!(collect_agents(Path::new("."), &doc).is_empty());
+        }
         let codex_home = temp_dir("codex-home");
         let document: Document = r#"
 [agents]

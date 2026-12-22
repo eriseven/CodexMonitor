@@ -50,7 +50,6 @@ type UseMainAppComposerWorkspaceStateArgs = {
   };
   settings: Pick<
     AppSettings,
-    | "steerEnabled"
     | "followUpMessageBehavior"
     | "experimentalAppsEnabled"
     | "pauseQueuedMessagesWhenResponseRequired"
@@ -182,8 +181,10 @@ export function useMainAppComposerWorkspaceState({
   const isReviewing = activeThreadId
     ? threadStatusById[activeThreadId]?.isReviewing ?? false
     : false;
-  const activeTurnId = activeThreadId ? activeTurnIdByThread[activeThreadId] ?? null : null;
-  const steerAvailable = settings.steerEnabled && Boolean(activeTurnId);
+  const activeTurnId = activeThreadId
+    ? (activeTurnIdByThread[activeThreadId] ?? null)
+    : null;
+  const steerAvailable = isProcessing && Boolean(activeTurnId);
   const hasUserInputRequestForActiveThread = Boolean(
     activeThreadId &&
       userInputRequests.some(
@@ -230,7 +231,7 @@ export function useMainAppComposerWorkspaceState({
     isProcessing,
     isReviewing,
     queueFlushPaused,
-    steerEnabled: settings.steerEnabled,
+    steerEnabled: true,
     followUpMessageBehavior: settings.followUpMessageBehavior,
     appsEnabled: settings.experimentalAppsEnabled,
     connectWorkspace,

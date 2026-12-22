@@ -72,7 +72,7 @@ export type SettingsCodexSectionProps = {
   onRefreshGlobalAgents: () => void;
   onSaveGlobalAgents: () => void;
   onRefreshGlobalConfig: () => void;
-  onSaveGlobalConfig: () => void;
+  onSaveGlobalConfig: () => Promise<boolean>;
 };
 
 export const useSettingsCodexSection = ({
@@ -288,8 +288,6 @@ export const useSettingsCodexSection = ({
     onRefreshGlobalConfig: () => {
       void refreshGlobalConfig();
     },
-    onSaveGlobalConfig: () => {
-      void saveGlobalConfig();
-    },
+    onSaveGlobalConfig: saveGlobalConfig,
   };
 };

@@ -639,6 +639,24 @@ describe("tauri invoke wrappers", () => {
     });
   });
 
+  it("preserves explicit false and null in individual settings patches", async () => {
+    for (const input of [
+      { field: "enabled", value: false },
+      { field: "maxDepth", value: null },
+      { field: "maxThreads", value: "16" },
+    ] as const) {
+      vi.mocked(invoke).mockResolvedValueOnce({});
+      await setAgentsCoreSettings(input);
+      expect(invoke).toHaveBeenLastCalledWith("set_agents_core_settings", { input });
+    }
+    vi.mocked(invoke).mockResolvedValueOnce(undefined);
+    await setCodexFeatureFlag("multi_agent_v2", null);
+    expect(invoke).toHaveBeenLastCalledWith("set_codex_feature_flag", {
+      featureKey: "multi_agent_v2",
+      enabled: null,
+    });
+  });
+
   it("creates an agent", async () => {
     const invokeMock = vi.mocked(invoke);
     invokeMock.mockResolvedValueOnce({});

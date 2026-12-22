@@ -61,6 +61,7 @@ pub(crate) struct RemoteBackend {
 }
 
 struct RemoteBackendInner {
+    target: RemoteTransportConfig,
     out_tx: tokio::sync::mpsc::Sender<String>,
     pending: Arc<Mutex<PendingMap>>,
     next_id: AtomicU64,
@@ -187,16 +188,14 @@ fn can_retry_after_disconnect(method: &str) -> bool {
 }
 
 async fn ensure_remote_backend(state: &AppState, app: AppHandle) -> Result<RemoteBackend, String> {
-    {
-        let guard = state.remote_backend.lock().await;
-        if let Some(client) = guard.as_ref() {
-            return Ok(client.clone());
-        }
-    }
-
     let transport_config = {
         let settings = state.app_settings.lock().await;
-        resolve_transport_config(&settings)?
+        let target = selected_remote(&settings)?;
+        let guard = state.remote_backend.lock().await;
+        if let Some(client) = guard.as_ref().filter(|c| c.inner.target == target) {
+            return Ok(client.clone());
+        }
+        target
     };
     let transport_kind = transport_config.kind();
     let auth_token = transport_config.auth_token().map(|value| value.to_string());
@@ -204,10 +203,11 @@ async fn ensure_remote_backend(state: &AppState, app: AppHandle) -> Result<Remot
     let transport: Box<dyn RemoteTransport> = match transport_config.kind() {
         RemoteTransportKind::Tcp => Box::new(TcpTransport),
     };
-    let connection = transport.connect(app, transport_config).await?;
+    let connection = transport.connect(app, transport_config.clone()).await?;
 
     let client = RemoteBackend {
         inner: Arc::new(RemoteBackendInner {
+            target: transport_config,
             out_tx: connection.out_tx,
             pending: connection.pending,
             next_id: AtomicU64::new(1),
@@ -225,11 +225,22 @@ async fn ensure_remote_backend(state: &AppState, app: AppHandle) -> Result<Remot
     }
 
     {
-        let mut guard = state.remote_backend.lock().await;
-        *guard = Some(client.clone());
+        // An earlier connection attempt may finish after the user switched hosts.
+        let settings = state.app_settings.lock().await;
+        if selected_remote(&settings)? != client.inner.target {
+            return Err("Remote backend changed while connecting".into());
+        }
+        *state.remote_backend.lock().await = Some(client.clone());
     }
 
     Ok(client)
+}
+
+fn selected_remote(settings: &crate::types::AppSettings) -> Result<RemoteTransportConfig, String> {
+    if !matches!(settings.backend_mode, BackendMode::Remote) {
+        return Err("Remote backend is no longer selected".into());
+    }
+    resolve_transport_config(settings)
 }
 
 fn resolve_transport_config(
@@ -274,5 +285,30 @@ mod tests {
         assert!(!can_retry_after_disconnect("send_user_message"));
         assert!(!can_retry_after_disconnect("start_thread"));
         assert!(!can_retry_after_disconnect("remove_workspace"));
+        for method in [
+            "set_codex_feature_flag",
+            "set_agents_core_settings",
+            "file_write",
+            "write_agent_config_toml",
+            "create_agent",
+            "update_agent",
+            "delete_agent",
+        ] {
+            assert!(!can_retry_after_disconnect(method));
+        }
+    }
+
+    #[test]
+    fn stale_remote_targets_are_not_reused() {
+        let mut settings = AppSettings::default();
+        settings.backend_mode = crate::types::BackendMode::Remote;
+        let target = super::selected_remote(&settings).unwrap();
+        settings.remote_backend_token = Some("changed".into());
+        assert_ne!(target, super::selected_remote(&settings).unwrap());
+        settings.remote_backend_token = None;
+        settings.remote_backend_host = "new-host:4747".into();
+        assert_ne!(target, super::selected_remote(&settings).unwrap());
+        settings.backend_mode = crate::types::BackendMode::Local;
+        assert!(super::selected_remote(&settings).is_err());
     }
 }

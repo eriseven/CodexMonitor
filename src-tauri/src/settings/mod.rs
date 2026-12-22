@@ -35,7 +35,10 @@ pub(crate) async fn update_app_settings(
 }
 
 #[tauri::command]
-pub(crate) async fn get_codex_config_path() -> Result<String, String> {
+pub(crate) async fn get_codex_config_path(state: State<'_, AppState>) -> Result<String, String> {
+    if crate::remote_backend::is_remote_mode(&state).await {
+        return Err("Cannot reveal a remote config file on this device".into());
+    }
     get_codex_config_path_core()
 }
 

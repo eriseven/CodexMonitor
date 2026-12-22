@@ -73,12 +73,12 @@ export function useSettingsDefaultModels(projects: WorkspaceInfo[]) {
       setState(EMPTY_STATE);
       return;
     }
-    setState((prev) => ({
-      ...prev,
+    setState({
+      ...EMPTY_STATE,
       isLoading: true,
       error: null,
       connectedWorkspaceCount: 1,
-    }));
+    });
 
     try {
       const errors: string[] = [];
@@ -123,6 +123,13 @@ export function useSettingsDefaultModels(projects: WorkspaceInfo[]) {
       const modelsFromList = parseModelListResponse(
         modelListResult.status === "fulfilled" ? modelListResult.value : null,
       );
+      if (
+        canReadModelList &&
+        modelListResult.status === "fulfilled" &&
+        !modelsFromList.length
+      ) {
+        errors.push("No model capabilities returned by the CLI.");
+      }
       const configModel =
         configModelResult.status === "fulfilled" ? configModelResult.value : null;
       const hasConfigModel = Boolean(
@@ -168,6 +175,9 @@ export function useSettingsDefaultModels(projects: WorkspaceInfo[]) {
 
   useEffect(() => {
     void refresh();
+    return () => {
+      requestIdRef.current += 1;
+    };
   }, [refresh]);
 
   return {

@@ -178,6 +178,13 @@ CodexMonitor status:
 - Inline review sends `review/start` on the selected thread. Detached review starts an inactive thread in the same workspace and sends `review/start` with `delivery: "inline"` there. Parent linking, titles and start/exit notices are handled in the client.
 - `turn/start` forwards the optional `serviceTier` override (`"fast"` or `null`) alongside `model`, `effort` and `collaborationMode`.
 
+### Configuration and model capabilities
+
+- `experimentalFeature/list` uses `cursor` and `limit`. The client keeps `stage`, `enabled` and `defaultEnabled` separate from global TOML overrides. Apps availability follows the connected CLI report. Removed and deprecated features are excluded from dynamic controls. Agents owns the V2 control and shows the deprecated V1 fallback separately.
+- `model/list` follows `nextCursor` in the shared backend. The client retains `multiAgentVersion` including `disabled`, `v1`, `v2`, null and unknown names, plus `supportsPersonality`, `supportedReasoningEfforts` and `defaultReasoningEffort`. The 0.179.0 schema deprecates personality selection. Roles inherit the model and effort by default.
+- `collaborationMode/list` supplies Plan and Default independently of the removed `features.collaboration_modes` switch. The application follow-up preference, single-message reversal and active turn determine steering.
+The [isolated configuration probe](../scripts/probe-codex-config.mjs) calls `config/read`. The application reads the global file on the selected host to distinguish explicit settings from inheritance. Configuration warnings are checked by the probe. See the [configuration runbook](multi-agent-sync-runbook.md) for precedence and verification.
+
 ### Conversation history
 
 The desktop and TCP daemon adapters use the same shared core. The frontend
@@ -261,5 +268,5 @@ See the [App Server history API](https://learn.chatgpt.com/docs/app-server) and
 
 - Conversation items flow through `useThreadTurnEvents.ts` or `useThreadItemEvents.ts`, then the thread reducer and `Messages.tsx`. Some notifications belong in toasts, settings or debug output instead.
 - `turn/diff/updated` reaches `useThreadTurnEvents.ts` through the app event router. The reducer stores the diff in `turnDiffByThread` for consumers of `useThreads.ts`.
-- Steering requires an enabled steer capability, a processing thread and an active turn ID. If `turn/steer` fails, CodexMonitor clears stale turn state when applicable, reports the error and returns `steer_failed`. The composer queue handles local fallback in `useQueuedSend`. Direct callers do not automatically start a new turn.
-- `experimentalFeature/list` reads feature flags from app-server. Settings writes use `set_codex_feature_flag` and the app settings update commands to persist configuration.
+- Steering requires a processing thread and an active turn ID. The removed `features.steer` flag has no effect. If `turn/steer` fails, CodexMonitor clears stale turn state when applicable, reports the error and returns `steer_failed`. The composer queue handles local fallback in `useQueuedSend`. Direct callers do not automatically start a new turn.
+- `set_codex_feature_flag` and `set_agents_core_settings` are CodexMonitor commands for explicit file edits. `update_app_settings` only saves client preferences.

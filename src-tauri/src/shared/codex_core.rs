@@ -641,9 +641,40 @@ pub(crate) async fn model_list_core(
     workspace_id: String,
 ) -> Result<Value, String> {
     let session = get_session_clone(sessions, &workspace_id).await?;
-    session
-        .send_request_for_workspace(&workspace_id, "model/list", json!({}))
-        .await
+    collect_model_pages(|params| {
+        session.send_request_for_workspace(&workspace_id, "model/list", params)
+    })
+    .await
+}
+
+async fn collect_model_pages<F, Fut>(mut request: F) -> Result<Value, String>
+where
+    F: FnMut(Value) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    let mut response = request(json!({})).await?;
+    let mut seen = HashSet::new();
+    while let Some(cursor) = response["result"]["nextCursor"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+    {
+        if !seen.insert(cursor.to_owned()) {
+            return Err("Repeated model/list cursor".into());
+        }
+        let mut next = request(json!({"cursor":cursor})).await?;
+        if next.get("error").is_some() {
+            return Ok(next);
+        }
+        let data = next["result"]["data"]
+            .as_array_mut()
+            .ok_or("Invalid model/list data")?;
+        response["result"]["data"]
+            .as_array_mut()
+            .ok_or("Invalid model/list data")?
+            .append(data);
+        response["result"]["nextCursor"] = next["result"]["nextCursor"].take();
+    }
+    Ok(response)
 }
 
 pub(crate) async fn experimental_feature_list_core(
@@ -1133,6 +1164,26 @@ pub(crate) mod wire_tests {
             request
         });
         (sessions, workspaces, wire)
+    }
+
+    #[test]
+    fn model_pages_preserve_capabilities_and_detect_cursor_loops() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let result = collect_model_pages(|params| async move {
+                if params == json!({}) {
+                    Ok(json!({"result":{"data":[{"id":"a"}],"nextCursor":"opaque"}}))
+                } else {
+                    assert_eq!(params,json!({"cursor":"opaque"}));
+                    Ok(json!({"result":{"data":[{"id":"b","multiAgentVersion":"future"}],"nextCursor":null}}))
+                }
+            }).await.unwrap();
+            assert_eq!(result["result"]["data"][1]["multiAgentVersion"],"future");
+            assert!(result["result"]["nextCursor"].is_null());
+            let err = collect_model_pages(|_| async {
+                Ok(json!({"result":{"data":[],"nextCursor":"loop"}}))
+            }).await.unwrap_err();
+            assert!(err.contains("cursor"));
+        });
     }
 
     #[test]

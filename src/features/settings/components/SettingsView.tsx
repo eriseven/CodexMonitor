@@ -19,6 +19,7 @@ import { SETTINGS_SECTION_LABELS } from "./settingsViewConstants";
 import { SettingsSectionContainers } from "./sections/SettingsSectionContainers";
 
 export type SettingsViewProps = {
+  activeWorkspaceId?: string | null;
   workspaceGroups: WorkspaceGroup[];
   groupedWorkspaces: Array<{
     id: string | null;
@@ -67,38 +68,29 @@ export type SettingsViewProps = {
   initialSection?: CodexSection;
 };
 
-export function SettingsView({
-  workspaceGroups,
-  groupedWorkspaces,
-  ungroupedLabel,
-  onClose,
-  onMoveWorkspace,
-  onDeleteWorkspace,
-  onCreateWorkspaceGroup,
-  onRenameWorkspaceGroup,
-  onMoveWorkspaceGroup,
-  onDeleteWorkspaceGroup,
-  onAssignWorkspaceGroup,
-  reduceTransparency,
-  onToggleTransparency,
-  appSettings,
-  openAppIconById,
-  onUpdateAppSettings,
-  onToggleAutomaticAppUpdateChecks,
-  onRunDoctor,
-  onRunCodexUpdate,
-  onUpdateWorkspaceSettings,
-  scaleShortcutTitle,
-  scaleShortcutText,
-  onTestNotificationSound,
-  onTestSystemNotification,
-  onMobileConnectSuccess,
-  dictationModelStatus,
-  onDownloadDictationModel,
-  onCancelDictationDownload,
-  onRemoveDictationModel,
-  initialSection,
-}: SettingsViewProps) {
+// Remount the editors on target changes, keeping navigation outside the boundary.
+// A late read or a dirty raw draft must never cross to another host.
+function SettingsContent({
+  activeSection,
+  ...props
+}: SettingsViewProps & { activeSection: CodexSection }) {
+  const orchestration = useSettingsViewOrchestration(props);
+  return (
+    <SettingsSectionContainers
+      activeSection={activeSection}
+      orchestration={orchestration}
+    />
+  );
+}
+
+export function SettingsView(props: SettingsViewProps) {
+  const { initialSection, onClose, appSettings, activeWorkspaceId } = props;
+  const target = JSON.stringify([
+    appSettings.backendMode,
+    appSettings.activeRemoteBackendId,
+    appSettings.remoteBackendHost,
+    activeWorkspaceId,
+  ]);
   const {
     activeSection,
     showMobileDetail,
@@ -106,37 +98,6 @@ export function SettingsView({
     useMobileMasterDetail,
     handleSelectSection,
   } = useSettingsViewNavigation({ initialSection });
-
-  const orchestration = useSettingsViewOrchestration({
-    workspaceGroups,
-    groupedWorkspaces,
-    ungroupedLabel,
-    reduceTransparency,
-    onToggleTransparency,
-    appSettings,
-    openAppIconById,
-    onUpdateAppSettings,
-    onToggleAutomaticAppUpdateChecks,
-    onRunDoctor,
-    onRunCodexUpdate,
-    onUpdateWorkspaceSettings,
-    scaleShortcutTitle,
-    scaleShortcutText,
-    onTestNotificationSound,
-    onTestSystemNotification,
-    onMoveWorkspace,
-    onDeleteWorkspace,
-    onCreateWorkspaceGroup,
-    onRenameWorkspaceGroup,
-    onMoveWorkspaceGroup,
-    onDeleteWorkspaceGroup,
-    onAssignWorkspaceGroup,
-    onMobileConnectSuccess,
-    dictationModelStatus,
-    onDownloadDictationModel,
-    onCancelDictationDownload,
-    onRemoveDictationModel,
-  });
 
   useSettingsViewCloseShortcuts(onClose);
 
@@ -192,10 +153,7 @@ export function SettingsView({
               </div>
             )}
             <div className="settings-content">
-              <SettingsSectionContainers
-                activeSection={activeSection}
-                orchestration={orchestration}
-              />
+              <SettingsContent key={target} {...props} activeSection={activeSection} />
             </div>
           </div>
         )}

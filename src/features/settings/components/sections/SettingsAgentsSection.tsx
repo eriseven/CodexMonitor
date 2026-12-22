@@ -1,6 +1,6 @@
+import { FeatureRow } from "./SettingsFeaturesSection";
 import { useEffect, useMemo, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import type { ModelOption } from "@/types";
 import {
   MagicSparkleIcon,
   MagicSparkleLoaderIcon,
@@ -11,32 +11,99 @@ import {
   SettingsSection,
   SettingsSubsection,
   SettingsToggleRow,
-  SettingsToggleSwitch,
 } from "@/features/design-system/components/settings/SettingsPrimitives";
 
-const FALLBACK_AGENT_MODELS: ModelOption[] = [
-  {
-    id: "gpt-5-codex",
-    model: "gpt-5-codex",
-    displayName: "gpt-5-codex",
-    description: "Fallback model while workspace model list is unavailable.",
-    supportedReasoningEfforts: [
-      { reasoningEffort: "low", description: "" },
-      { reasoningEffort: "medium", description: "" },
-      { reasoningEffort: "high", description: "" },
-    ],
-    defaultReasoningEffort: "medium",
-    isDefault: true,
-  },
-];
-
-const MIN_MAX_THREADS = 1;
-const MAX_MAX_THREADS = 12;
-const MIN_MAX_DEPTH = 1;
-const MAX_MAX_DEPTH = 4;
+function AgentLimit({
+  label,
+  saved,
+  disabled,
+  onSave,
+}: {
+  label: "max threads" | "max depth";
+  saved: string;
+  disabled: boolean;
+  onSave: (value: string | null) => Promise<boolean>;
+}) {
+  const [draft, setDraft] = useState(saved);
+  useEffect(() => setDraft(saved), [saved]);
+  const threads = label === "max threads";
+  const min = threads ? 1n : -2147483648n;
+  const max = threads ? 9223372036854775807n : 2147483647n;
+  const number = /^-?\d+$/.test(draft) ? BigInt(draft) : null;
+  const valid = number !== null && number >= min && number <= max;
+  const save = async (next: string | null) => {
+    if (!(await onSave(next))) setDraft(saved);
+  };
+  return (
+    <div className="settings-agents-actions">
+      <div className="settings-agents-stepper" role="group" aria-label={label}>
+        <button
+          type="button"
+          className="ghost settings-agents-stepper-button"
+          disabled={disabled || !valid || number <= min}
+          aria-label={`Decrease ${label}`}
+          onClick={() => number !== null && void save(String(number - 1n))}
+        >
+          ▼
+        </button>
+        <input
+          className="settings-input settings-agents-stepper-value"
+          placeholder="Inherit"
+          aria-label={`Configured ${label}`}
+          value={draft}
+          maxLength={20}
+          disabled={disabled}
+          aria-invalid={draft !== "" && !valid}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && valid) void save(draft);
+            if (event.key === "Escape") setDraft(saved);
+          }}
+        />
+        <button
+          type="button"
+          className="ghost settings-agents-stepper-button"
+          disabled={disabled || !valid || number >= max}
+          aria-label={`Increase ${label}`}
+          onClick={() => number !== null && void save(String(number + 1n))}
+        >
+          ▲
+        </button>
+      </div>
+      {draft !== saved && (
+        <button
+          type="button"
+          className="ghost"
+          disabled={disabled || !valid}
+          onClick={() => void save(draft)}
+        >
+          Save
+        </button>
+      )}
+      <button
+        type="button"
+        className="ghost"
+        disabled={disabled || !saved}
+        aria-label={`Inherit ${label}`}
+        onClick={() => void save(null)}
+      >
+        Inherit
+      </button>
+      {draft && !valid && (
+        <span className="settings-agents-error">
+          Enter an integer from {String(min)} to {String(max)}.
+        </span>
+      )}
+    </div>
+  );
+}
 
 export function SettingsAgentsSection({
   settings,
+  multiAgentV2,
+  legacyRuntime,
+  featureError,
+  remote,
   isLoading,
   isUpdatingCore,
   creatingAgent,
@@ -63,8 +130,7 @@ export function SettingsAgentsSection({
   modelOptionsError,
 }: SettingsAgentsSectionProps) {
   const [openPathError, setOpenPathError] = useState<string | null>(null);
-  const [maxThreadsDraft, setMaxThreadsDraft] = useState("6");
-  const [maxDepthDraft, setMaxDepthDraft] = useState("1");
+  const coreDisabled = !settings?.featureFlags || isUpdatingCore || isLoading;
 
   const [createName, setCreateName] = useState("");
   const [createDescription, setCreateDescription] = useState("");
@@ -74,10 +140,14 @@ export function SettingsAgentsSection({
   const [createError, setCreateError] = useState<string | null>(null);
 
   const [editingName, setEditingName] = useState<string | null>(null);
-  const [pendingDeleteAgentName, setPendingDeleteAgentName] = useState<string | null>(null);
+  const [pendingDeleteAgentName, setPendingDeleteAgentName] = useState<string | null>(
+    null,
+  );
   const [editNameDraft, setEditNameDraft] = useState("");
+  const [originalDescription, setOriginalDescription] = useState("");
   const [editDescriptionDraft, setEditDescriptionDraft] = useState("");
-  const [editDeveloperInstructionsDraft, setEditDeveloperInstructionsDraft] = useState("");
+  const [editDeveloperInstructionsDraft, setEditDeveloperInstructionsDraft] =
+    useState("");
   const [renameManagedFile, setRenameManagedFile] = useState(true);
   const [editError, setEditError] = useState<string | null>(null);
 
@@ -85,78 +155,49 @@ export function SettingsAgentsSection({
   const [configEditorContent, setConfigEditorContent] = useState("");
   const [configEditorDirty, setConfigEditorDirty] = useState(false);
   const canGenerateCreateFromName = createName.trim().length > 0;
-  const effectiveModelOptions = modelOptions.length > 0 ? modelOptions : FALLBACK_AGENT_MODELS;
-
-  useEffect(() => {
-    if (!settings) {
-      return;
-    }
-    setMaxThreadsDraft(String(settings.maxThreads));
-    setMaxDepthDraft(String(settings.maxDepth));
-  }, [settings]);
-
-  const parseMaxThreads = (rawValue: string): number | null => {
-    const value = Number.parseInt(rawValue.trim(), 10);
-    if (!Number.isFinite(value) || value < MIN_MAX_THREADS || value > MAX_MAX_THREADS) {
-      return null;
-    }
-    return value;
-  };
-
-  const parseMaxDepth = (rawValue: string): number | null => {
-    const value = Number.parseInt(rawValue.trim(), 10);
-    if (!Number.isFinite(value) || value < MIN_MAX_DEPTH || value > MAX_MAX_DEPTH) {
-      return null;
-    }
-    return value;
-  };
+  const [loadedConfig, setLoadedConfig] = useState("");
 
   const selectedCreateModel = useMemo(
-    () => effectiveModelOptions.find((option) => option.model === createModel) ?? null,
-    [createModel, effectiveModelOptions],
+    () => modelOptions.find((option) => option.model === createModel) ?? null,
+    [createModel, modelOptions],
   );
 
+  const displayedModel =
+    selectedCreateModel ?? modelOptions.find((model) => model.isDefault);
   const createReasoningOptions = useMemo(() => {
     if (!selectedCreateModel) {
       return [];
     }
     const supported = selectedCreateModel.supportedReasoningEfforts
-      .map((option) => option.reasoningEffort.trim().toLowerCase())
+      .map((option) => option.reasoningEffort.trim())
       .filter((value) => value.length > 0);
     if (supported.length > 0) {
       return Array.from(new Set(supported));
     }
-    const fallback = selectedCreateModel.defaultReasoningEffort?.trim().toLowerCase() ?? "";
+    const fallback = selectedCreateModel.defaultReasoningEffort?.trim() ?? "";
     return fallback ? [fallback] : [];
   }, [selectedCreateModel]);
 
   useEffect(() => {
-    if (!effectiveModelOptions.length) {
-      return;
-    }
-    if (
-      !createModel ||
-      !effectiveModelOptions.some((option) => option.model === createModel)
-    ) {
-      setCreateModel(effectiveModelOptions[0].model);
-    }
-  }, [createModel, effectiveModelOptions]);
-
-  useEffect(() => {
-    if (createReasoningOptions.length === 0) {
+    if (!modelOptionsLoading && createModel && !selectedCreateModel) {
+      setCreateModel("");
       setCreateReasoningEffort("");
-      return;
+    } else if (
+      !modelOptionsLoading &&
+      !createReasoningOptions.includes(createReasoningEffort)
+    ) {
+      setCreateReasoningEffort("");
     }
-    if (!createReasoningOptions.includes(createReasoningEffort)) {
-      if (createReasoningOptions.includes("medium")) {
-        setCreateReasoningEffort("medium");
-      } else {
-        setCreateReasoningEffort(createReasoningOptions[0]);
-      }
-    }
-  }, [createReasoningEffort, createReasoningOptions]);
+  }, [
+    createModel,
+    createReasoningEffort,
+    createReasoningOptions,
+    modelOptionsLoading,
+    selectedCreateModel,
+  ]);
 
   const handleOpenPath = async (path: string) => {
+    if (remote) return;
     setOpenPathError(null);
     try {
       await revealItemInDir(path);
@@ -165,83 +206,6 @@ export function SettingsAgentsSection({
         openError instanceof Error ? openError.message : "Unable to open path.",
       );
     }
-  };
-
-  const handleToggleMultiAgent = async () => {
-    if (!settings) {
-      return;
-    }
-    await onSetMultiAgentEnabled(!settings.multiAgentEnabled);
-  };
-
-  const handleMaxThreadsChange = async (rawValue: string) => {
-    setMaxThreadsDraft(rawValue);
-    const parsed = parseMaxThreads(rawValue);
-    if (parsed == null) {
-      setCreateError(null);
-      setEditError(null);
-      setOpenPathError(
-        `Max threads must be an integer between ${MIN_MAX_THREADS} and ${MAX_MAX_THREADS}.`,
-      );
-      return;
-    }
-    setOpenPathError(null);
-    if (settings && parsed !== settings.maxThreads) {
-      await onSetMaxThreads(parsed);
-    }
-  };
-
-  const currentMaxThreads = settings
-    ? (parseMaxThreads(maxThreadsDraft) ?? settings.maxThreads)
-    : MIN_MAX_THREADS;
-
-  const handleMaxThreadsStep = async (delta: number) => {
-    if (!settings || isUpdatingCore) {
-      return;
-    }
-    const nextValue = Math.min(
-      MAX_MAX_THREADS,
-      Math.max(MIN_MAX_THREADS, currentMaxThreads + delta),
-    );
-    if (nextValue === currentMaxThreads) {
-      return;
-    }
-    await handleMaxThreadsChange(String(nextValue));
-  };
-
-  const handleMaxDepthChange = async (rawValue: string) => {
-    setMaxDepthDraft(rawValue);
-    const parsed = parseMaxDepth(rawValue);
-    if (parsed == null) {
-      setCreateError(null);
-      setEditError(null);
-      setOpenPathError(
-        `Max depth must be an integer between ${MIN_MAX_DEPTH} and ${MAX_MAX_DEPTH}.`,
-      );
-      return;
-    }
-    setOpenPathError(null);
-    if (settings && parsed !== settings.maxDepth) {
-      await onSetMaxDepth(parsed);
-    }
-  };
-
-  const currentMaxDepth = settings
-    ? (parseMaxDepth(maxDepthDraft) ?? settings.maxDepth)
-    : MIN_MAX_DEPTH;
-
-  const handleMaxDepthStep = async (delta: number) => {
-    if (!settings || isUpdatingCore) {
-      return;
-    }
-    const nextValue = Math.min(
-      MAX_MAX_DEPTH,
-      Math.max(MIN_MAX_DEPTH, currentMaxDepth + delta),
-    );
-    if (nextValue === currentMaxDepth) {
-      return;
-    }
-    await handleMaxDepthChange(String(nextValue));
   };
 
   const handleCreateAgent = async () => {
@@ -256,20 +220,26 @@ export function SettingsAgentsSection({
       description: createDescription.trim() || null,
       developerInstructions: createDeveloperInstructions.trim() || null,
       template: "blank",
-      model: createModel || null,
-      reasoningEffort: createReasoningEffort || null,
+      model: selectedCreateModel?.model ?? null,
+      reasoningEffort: createReasoningOptions.includes(createReasoningEffort)
+        ? createReasoningEffort
+        : null,
     });
     if (success) {
       setCreateName("");
+      setCreateModel("");
       setCreateDescription("");
       setCreateDeveloperInstructions("");
       setCreateReasoningEffort("");
     }
   };
 
-  const startEditing = (agent: NonNullable<SettingsAgentsSectionProps["settings"]>["agents"][number]) => {
+  const startEditing = (
+    agent: NonNullable<SettingsAgentsSectionProps["settings"]>["agents"][number],
+  ) => {
     setEditingName(agent.name);
     setEditNameDraft(agent.name);
+    setOriginalDescription(agent.description ?? "");
     setEditDescriptionDraft(agent.description ?? "");
     setEditDeveloperInstructionsDraft(agent.developerInstructions ?? "");
     setRenameManagedFile(true);
@@ -285,7 +255,8 @@ export function SettingsAgentsSection({
       setEditError("Agent name is required.");
       return;
     }
-    const editingAgent = settings?.agents.find((agent) => agent.name === editingName) ?? null;
+    const editingAgent =
+      settings?.agents.find((agent) => agent.name === editingName) ?? null;
     const previousDeveloperInstructions =
       editingAgent?.developerInstructions?.trim() ?? "";
     const nextDeveloperInstructions = editDeveloperInstructionsDraft.trim();
@@ -296,6 +267,7 @@ export function SettingsAgentsSection({
       originalName: editingName,
       name: nextName,
       description: editDescriptionDraft.trim() || null,
+      keepDescription: editDescriptionDraft.trim() === originalDescription,
       renameManagedFile,
     };
     if (developerInstructionsChanged) {
@@ -336,6 +308,7 @@ export function SettingsAgentsSection({
     }
     setConfigEditorAgentName(agentName);
     setConfigEditorContent(content);
+    setLoadedConfig(content);
     setConfigEditorDirty(false);
   };
 
@@ -343,8 +316,13 @@ export function SettingsAgentsSection({
     if (!configEditorAgentName) {
       return;
     }
-    const success = await onWriteAgentConfig(configEditorAgentName, configEditorContent);
+    const success = await onWriteAgentConfig(
+      configEditorAgentName,
+      configEditorContent,
+      loadedConfig,
+    );
     if (success) {
+      setLoadedConfig(configEditorContent);
       setConfigEditorDirty(false);
     }
   };
@@ -352,126 +330,133 @@ export function SettingsAgentsSection({
   return (
     <SettingsSection
       title="Agents"
-      subtitle="Configure multi-agent mode, limits, and custom agent roles."
+      subtitle="Edit global defaults and roles. Reconnect or restart to reload saved changes."
     >
       <div className="settings-help settings-agents-builtins-help">
-        Built-in roles from Codex are still available: <code>default</code>, <code>explorer</code>,
-        and <code>worker</code>.
+        Built-in roles from Codex are still available: <code>default</code>,{" "}
+        <code>explorer</code>, and <code>worker</code>.
       </div>
 
       <SettingsToggleRow
         title="Config file"
-        subtitle={<>Open global Codex config in {fileManagerName()}.</>}
+        subtitle={
+          remote ? (
+            "Global configuration on the remote backend."
+          ) : (
+            <>Open global Codex config in {fileManagerName()}.</>
+          )
+        }
       >
         <div className="settings-agents-actions">
-          <button type="button" className="ghost" onClick={onRefresh} disabled={isLoading}>
-            Refresh
-          </button>
           <button
             type="button"
             className="ghost"
-            onClick={() => settings && void handleOpenPath(settings.configPath)}
-            disabled={!settings}
+            onClick={onRefresh}
+            disabled={isLoading}
           >
-            {openInFileManagerLabel()}
+            Refresh
           </button>
+          {!remote && (
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => settings && void handleOpenPath(settings.configPath)}
+              disabled={!settings}
+            >
+              {openInFileManagerLabel()}
+            </button>
+          )}
         </div>
       </SettingsToggleRow>
 
+      {error && (
+        <div className="settings-agents-error" role="alert">
+          {error}
+        </div>
+      )}
+      {settings && !settings.featureFlags && (
+        <div className="settings-help">
+          Update the daemon to edit individual settings.
+        </div>
+      )}
       <SettingsToggleRow
-        title="Enable Multi-Agent"
-        subtitle={
-          <>
-            Writes <code>features.multi_agent</code> in config.toml.
-          </>
-        }
+        title="Multi-agent"
+        subtitle="Global agents.enabled setting. The CLI defaults to on."
       >
-        <SettingsToggleSwitch
-          pressed={settings?.multiAgentEnabled ?? false}
-          onClick={() => void handleToggleMultiAgent()}
-          disabled={!settings || isUpdatingCore}
-        />
+        <select
+          className="settings-select"
+          aria-label="Multi-agent"
+          disabled={coreDisabled}
+          value={String(settings?.configuredEnabled ?? "")}
+          onChange={(event) =>
+            void onSetMultiAgentEnabled(
+              event.target.value === "" ? null : event.target.value === "true",
+            )
+          }
+        >
+          <option value="">{settings?.featureFlags ? "Inherit" : "Unavailable"}</option>
+          <option value="true">On</option>
+          <option value="false">Off</option>
+        </select>
       </SettingsToggleRow>
-
+      {multiAgentV2 && <FeatureRow control={multiAgentV2} />}
+      {featureError && featureError !== error && (
+        <div className="settings-agents-error">{featureError}</div>
+      )}
+      {(multiAgentV2?.saved || multiAgentV2?.runtime?.enabled) && (
+        <div className="settings-help">
+          V2 is enabled in the saved or running configuration. Setting agents.enabled to
+          Off alone cannot disable subagents.
+        </div>
+      )}
+      {legacyRuntime && (
+        <div className="settings-help">
+          V1 fallback flag · {legacyRuntime.stage} · Running{" "}
+          {legacyRuntime.enabled ? "On" : "Off"}
+        </div>
+      )}
+      {settings?.legacyMultiAgent != null && (
+        <div className="settings-help">
+          Deprecated features.multi_agent is {settings.legacyMultiAgent ? "on" : "off"}.
+          It only affects the V1 fallback.
+        </div>
+      )}
       <SettingsToggleRow
         title="Max Threads"
         subtitle={
           <>
-            Maximum open agent threads. Valid range: <code>1-12</code>. Changes save immediately.
+            Maximum concurrent agent threads per session. Inherit uses the backend
+            default.
+            {settings?.legacyMaxThreads &&
+              " Editing this limit migrates the legacy max_threads alias."}
           </>
         }
       >
-        <div className="settings-agents-stepper" role="group" aria-label="Maximum agent threads">
-          <button
-            type="button"
-            className="ghost settings-agents-stepper-button"
-            onClick={() => {
-              void handleMaxThreadsStep(-1);
-            }}
-            disabled={!settings || isUpdatingCore || currentMaxThreads <= MIN_MAX_THREADS}
-            aria-label="Decrease max threads"
-          >
-            ▼
-          </button>
-          <div className="settings-agents-stepper-value" aria-live="polite" aria-atomic="true">
-            {currentMaxThreads}
-          </div>
-          <button
-            type="button"
-            className="ghost settings-agents-stepper-button"
-            onClick={() => {
-              void handleMaxThreadsStep(1);
-            }}
-            disabled={!settings || isUpdatingCore || currentMaxThreads >= MAX_MAX_THREADS}
-            aria-label="Increase max threads"
-          >
-            ▲
-          </button>
-        </div>
+        <AgentLimit
+          label="max threads"
+          saved={settings?.configuredMaxThreads ?? ""}
+          disabled={coreDisabled}
+          onSave={onSetMaxThreads}
+        />
       </SettingsToggleRow>
-
       <SettingsToggleRow
         title="Max Depth"
-        subtitle={
-          <>
-            Maximum nested spawn depth. Valid range: <code>1-4</code>. Changes save immediately.
-          </>
-        }
+        subtitle="Nesting limit for V1. V2 ignores this setting."
       >
-        <div className="settings-agents-stepper" role="group" aria-label="Maximum agent depth">
-          <button
-            type="button"
-            className="ghost settings-agents-stepper-button"
-            onClick={() => {
-              void handleMaxDepthStep(-1);
-            }}
-            disabled={!settings || isUpdatingCore || currentMaxDepth <= MIN_MAX_DEPTH}
-            aria-label="Decrease max depth"
-          >
-            ▼
-          </button>
-          <div className="settings-agents-stepper-value" aria-live="polite" aria-atomic="true">
-            {currentMaxDepth}
-          </div>
-          <button
-            type="button"
-            className="ghost settings-agents-stepper-button"
-            onClick={() => {
-              void handleMaxDepthStep(1);
-            }}
-            disabled={!settings || isUpdatingCore || currentMaxDepth >= MAX_MAX_DEPTH}
-            aria-label="Increase max depth"
-          >
-            ▲
-          </button>
-        </div>
+        <AgentLimit
+          label="max depth"
+          saved={String(settings?.configuredMaxDepth ?? "")}
+          disabled={coreDisabled}
+          onSave={(next) => onSetMaxDepth(next === null ? null : Number(next))}
+        />
       </SettingsToggleRow>
 
       <SettingsSubsection
         title="Create Agent"
         subtitle={
           <>
-            Add a custom role under <code>[agents.&lt;name&gt;]</code> and create its config file.
+            Add a custom role under <code>[agents.&lt;name&gt;]</code> and create its
+            config file.
           </>
         }
       />
@@ -503,7 +488,9 @@ export function SettingsAgentsSection({
                 }
               })();
             }}
-            disabled={creatingAgent || createDescriptionGenerating || !canGenerateCreateFromName}
+            disabled={
+              creatingAgent || createDescriptionGenerating || !canGenerateCreateFromName
+            }
             title="Generate description and developer instructions with AI"
             aria-label="Generate fields for new agent"
           >
@@ -530,11 +517,14 @@ export function SettingsAgentsSection({
           className="settings-agents-textarea settings-agents-textarea--compact"
           value={createDescription}
           onChange={(event) => setCreateDescription(event.target.value)}
-          placeholder="Short role summary."
+          placeholder="Defaults to the role name."
           rows={2}
           disabled={creatingAgent}
         />
-        <label className="settings-label" htmlFor="settings-agent-create-developer-instructions">
+        <label
+          className="settings-label"
+          htmlFor="settings-agent-create-developer-instructions"
+        >
           Developer instructions
         </label>
         <textarea
@@ -556,7 +546,8 @@ export function SettingsAgentsSection({
               disabled={creatingAgent}
               aria-label="Agent model"
             >
-              {effectiveModelOptions.map((option) => (
+              <option value="">Inherit model</option>
+              {modelOptions.map((option) => (
                 <option key={option.model} value={option.model}>
                   {option.model}
                 </option>
@@ -576,7 +567,7 @@ export function SettingsAgentsSection({
               disabled={creatingAgent || createReasoningOptions.length === 0}
               aria-label="Agent reasoning effort"
             >
-              {createReasoningOptions.length === 0 && <option value="">not supported</option>}
+              <option value="">Inherit effort</option>
               {createReasoningOptions.map((effort) => (
                 <option key={effort} value={effort}>
                   {effort}
@@ -586,15 +577,39 @@ export function SettingsAgentsSection({
           </div>
         </div>
         <div className="settings-agents-actions">
-          <button type="button" className="ghost" onClick={() => void handleCreateAgent()}>
+          <button
+            type="button"
+            className="ghost"
+            disabled={
+              creatingAgent ||
+              !settings?.featureFlags ||
+              (modelOptionsLoading && !!createModel)
+            }
+            onClick={() => void handleCreateAgent()}
+          >
             {creatingAgent ? "Creating..." : "Create Agent"}
           </button>
         </div>
         {modelOptions.length === 0 && (
           <div className="settings-help">
             {modelOptionsLoading
-              ? "Loading workspace model metadata. Using fallback model defaults for now."
-              : "Using fallback model defaults until workspace model metadata is available."}
+              ? "Loading workspace model capabilities."
+              : "Model capabilities unavailable. New roles inherit the model and effort."}
+          </div>
+        )}
+        {displayedModel && (
+          <div className="settings-help">
+            {selectedCreateModel ? "Selected model" : "Catalog default"}{" "}
+            {displayedModel.model}
+            {" · "}Multi-agent {displayedModel.multiAgentVersion ?? "unknown"}
+            {" · "}Personality{" "}
+            {displayedModel.supportsPersonality == null
+              ? "unknown"
+              : displayedModel.supportsPersonality
+                ? "supported"
+                : "unsupported"}
+            {" · "}Default effort {displayedModel.defaultReasoningEffort ?? "unknown"}.
+            Tool availability depends on the running CLI and its configuration.
           </div>
         )}
         {modelOptionsError && <div className="settings-help">{modelOptionsError}</div>}
@@ -654,13 +669,15 @@ export function SettingsAgentsSection({
                   </button>
                 </>
               )}
-              <button
-                type="button"
-                className="ghost"
-                onClick={() => void handleOpenPath(agent.resolvedPath)}
-              >
-                {openInFileManagerLabel()}
-              </button>
+              {!remote && (
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => void handleOpenPath(agent.resolvedPath)}
+                >
+                  {openInFileManagerLabel()}
+                </button>
+              )}
               <button
                 type="button"
                 className="ghost"
@@ -726,7 +743,9 @@ export function SettingsAgentsSection({
                             setEditDescriptionDraft(generated.description);
                           }
                           if (generated.developerInstructions.trim().length > 0) {
-                            setEditDeveloperInstructionsDraft(generated.developerInstructions);
+                            setEditDeveloperInstructionsDraft(
+                              generated.developerInstructions,
+                            );
                           }
                         }
                       })();
@@ -762,7 +781,7 @@ export function SettingsAgentsSection({
                   className="settings-agents-textarea settings-agents-textarea--compact"
                   value={editDescriptionDraft}
                   onChange={(event) => setEditDescriptionDraft(event.target.value)}
-                  placeholder="Short role summary."
+                  placeholder="Defaults to the role name."
                   rows={2}
                   disabled={isUpdating}
                 />
@@ -839,7 +858,9 @@ export function SettingsAgentsSection({
                       type="button"
                       className="ghost"
                       onClick={() => void handleSaveConfigEditor()}
-                      disabled={!configEditorDirty || writingConfigAgentName === agent.name}
+                      disabled={
+                        !configEditorDirty || writingConfigAgentName === agent.name
+                      }
                     >
                       {isWritingConfig ? "Saving..." : "Save"}
                     </button>
@@ -861,7 +882,6 @@ export function SettingsAgentsSection({
 
       {isLoading && <div className="settings-help">Loading agents settings...</div>}
       {openPathError && <div className="settings-agents-error">{openPathError}</div>}
-      {error && <div className="settings-agents-error">{error}</div>}
     </SettingsSection>
   );
 }

@@ -39,6 +39,7 @@ async fn file_write_impl(
     kind: FileKind,
     workspace_id: Option<String>,
     content: String,
+    expected_content: Option<String>,
     state: &AppState,
     app: &AppHandle,
 ) -> Result<(), String> {
@@ -52,13 +53,22 @@ async fn file_write_impl(
                 "kind": kind,
                 "workspaceId": workspace_id,
                 "content": content,
+                "expectedContent":expected_content,
             }),
         )
         .await?;
         return Ok(());
     }
 
-    file_write_core(&state.workspaces, scope, kind, workspace_id, content).await
+    file_write_core(
+        &state.workspaces,
+        scope,
+        kind,
+        workspace_id,
+        content,
+        expected_content,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -78,10 +88,20 @@ pub(crate) async fn file_write(
     kind: FileKind,
     workspace_id: Option<String>,
     content: String,
+    expected_content: Option<String>,
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
-    file_write_impl(scope, kind, workspace_id, content, &*state, &app).await
+    file_write_impl(
+        scope,
+        kind,
+        workspace_id,
+        content,
+        expected_content,
+        &*state,
+        &app,
+    )
+    .await
 }
 
 #[tauri::command]

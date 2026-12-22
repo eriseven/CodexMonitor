@@ -56,8 +56,21 @@ pub(crate) async fn file_write_core(
     kind: FileKind,
     workspace_id: Option<String>,
     content: String,
+    expected_content: Option<String>,
 ) -> Result<(), String> {
     let policy = policy_for(scope, kind)?;
     let root = resolve_root_core(workspaces, scope, workspace_id.as_deref()).await?;
+    if kind == FileKind::Config {
+        let _guard = crate::shared::config_toml_core::lock_config()?;
+        let current = read_with_policy(&root, policy)?.content;
+        if expected_content.is_some_and(|expected| expected != current) {
+            return Err("config.toml changed. Refresh the editor before saving.".into());
+        }
+        if current == content {
+            return Ok(());
+        }
+        crate::shared::config_toml_core::parse_document(&content)?;
+        return write_with_policy(&root, policy, &content);
+    }
     write_with_policy(&root, policy, &content)
 }
