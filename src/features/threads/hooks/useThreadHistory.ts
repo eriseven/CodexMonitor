@@ -12,6 +12,7 @@ type Options = Pick<
   ThreadState,
   "itemWorkspaceByThread" | "historyByThread" | "threadStatusById" | "activeTurnIdByThread"
 > & {
+  resetsRef?: MutableRefObject<ThreadState["threadResets"]>;
   dispatch: Dispatch<ThreadAction>;
   loadedThreadsRef: MutableRefObject<Record<string, boolean>>;
   getCustomName: (workspaceId: string, threadId: string) => string | undefined;
@@ -50,6 +51,14 @@ export function useThreadHistory(options: Options) {
     return () => requests.clear();
   }, []);
 
+  const setLoading = useCallback(
+    (workspaceId: string, threadId: string, isLoading: boolean) => {
+      const key = threadDataKey(latest.current.itemWorkspaceByThread, workspaceId, threadId);
+      dispatch({ type: "setThreadResumeLoading", threadId: key, isLoading });
+    },
+    [dispatch],
+  );
+
   const invalidateHistory = useCallback(
     (workspaceId?: string, threadId?: string, recovery?: "retry" | "restart") => {
       // Each opening is registered before transport starts, including forks.
@@ -63,14 +72,14 @@ export function useThreadHistory(options: Options) {
         const job = pending.current.get(key);
         pending.current.delete(key);
         if (job?.initial) {
-          dispatch({ type: "setThreadResumeLoading", threadId: id, isLoading: false });
+          setLoading(ws, id, false);
         }
         delete loadedThreadsRef.current[key];
         legacy.current.delete(key);
         dispatch({ type: "historyReset", workspaceId: ws, threadId: id, recovery });
       }
     },
-    [dispatch, loadedThreadsRef],
+    [dispatch, loadedThreadsRef, setLoading],
   );
 
   const cancelHistory = useCallback(
@@ -79,11 +88,10 @@ export function useThreadHistory(options: Options) {
       const job = pending.current.get(key);
       if (!job) return;
       pending.current.delete(key);
-      if (job.initial)
-        dispatch({ type: "setThreadResumeLoading", threadId, isLoading: false });
+      if (job.initial) setLoading(workspaceId, threadId, false);
       dispatch({ type: "historyCancel", workspaceId, threadId, generation: job.generation });
     },
-    [dispatch],
+    [dispatch, setLoading],
   );
 
   const load = useCallback(
@@ -95,6 +103,7 @@ export function useThreadHistory(options: Options) {
     ): Promise<string | null> => {
       if (!threadId) return Promise.resolve(null);
       const key = historyKey(workspaceId, threadId);
+      if (latest.current.resetsRef?.current[key]?.deleted) return Promise.resolve(null);
       const running = pending.current.get(key);
       if (running && intent !== "refresh") return running.promise;
       if (intent === "open" && loadedThreadsRef.current[key]) return Promise.resolve(threadId);
@@ -121,8 +130,7 @@ export function useThreadHistory(options: Options) {
       dispatch({ type: "historyStart", ...target, load: older ? "older" : "initial" });
       if (!older) {
         loadedThreadsRef.current[key] = false;
-        if (!running?.initial)
-          dispatch({ type: "setThreadResumeLoading", threadId, isLoading: true });
+        if (!running?.initial) setLoading(workspaceId, threadId, true);
       }
       const run = async () => {
         try {
@@ -169,14 +177,15 @@ export function useThreadHistory(options: Options) {
             const current = latest.current;
             const body = { ...thread, turns: page.turns };
             current.applyCollabThreadLinksFromThread(workspaceId, threadId, body);
+            const dataId = threadDataKey(current.itemWorkspaceByThread, workspaceId, threadId);
             const plan = buildResumeHydrationPlan({
               thread: body,
               headers,
               items: page.items,
               workspaceId,
               threadId,
-              localStatus: current.threadStatusById[threadId],
-              localActiveTurnId: current.activeTurnIdByThread[threadId] ?? null,
+              localStatus: current.threadStatusById[dataId],
+              localActiveTurnId: current.activeTurnIdByThread[dataId] ?? null,
               getCustomName: current.getCustomName,
             });
             dispatch({ type: "historyPage", ...target, page, plan });
@@ -198,8 +207,7 @@ export function useThreadHistory(options: Options) {
         } finally {
           if (valid()) {
             pending.current.delete(key);
-            if (!older)
-              dispatch({ type: "setThreadResumeLoading", threadId, isLoading: false });
+            if (!older) setLoading(workspaceId, threadId, false);
           }
         }
       };
@@ -209,7 +217,7 @@ export function useThreadHistory(options: Options) {
       job.promise = run();
       return job.promise;
     },
-    [dispatch, loadedThreadsRef],
+    [dispatch, loadedThreadsRef, setLoading],
   );
 
   const resumeThreadForWorkspace = useCallback(

@@ -1,4 +1,4 @@
-import { threadDataKey } from "../threadHistory";
+import { historyKey, threadDataKey } from "../threadHistory";
 import type { ThreadSummary } from "@/types";
 import type { ThreadAction, ThreadState } from "../useThreadsReducer";
 import { prefersUpdatedSort } from "./common";
@@ -15,37 +15,93 @@ function statusEquals(previous: ThreadStatus, nextStatus: ThreadStatus) {
   );
 }
 
+function without<T>(entries: Record<string, T>, key: string) {
+  if (!(key in entries)) return entries;
+  const next = { ...entries };
+  delete next[key];
+  return next;
+}
+
+// Invalidate in one render so a transient idle state cannot release the queue.
+// Do not use archive/remove, which can select a different thread or cascade.
+function resetThread(
+  state: ThreadState,
+  action: Extract<ThreadAction, { type: "resetThread" }>,
+): ThreadState {
+  const { workspaceId, threadId, resets } = action;
+  const scope = historyKey(workspaceId, threadId);
+  const key = threadDataKey(state.itemWorkspaceByThread, workspaceId, threadId);
+  const next = {
+    ...state,
+    threadResets: resets,
+    historyByThread: without(state.historyByThread, key),
+    itemsByThread: without(state.itemsByThread, key),
+    threadStatusById: without(state.threadStatusById, key),
+    threadResumeLoadingById: without(state.threadResumeLoadingById, key),
+    activeTurnIdByThread: without(state.activeTurnIdByThread, key),
+    turnDiffByThread: without(state.turnDiffByThread, key),
+    planByThread: without(state.planByThread, key),
+    tokenUsageByThread: without(state.tokenUsageByThread, key),
+    lastAgentMessageByThread: without(state.lastAgentMessageByThread, key),
+    runtimeByThread: without(state.runtimeByThread, scope),
+  };
+  if (!resets[scope].deleted) return next;
+  const threads = state.threadsByWorkspace[workspaceId] ?? [];
+  const parents = without(state.threadParentById, key);
+  const remaining = threads.filter((thread) => thread.id !== threadId);
+  const threadParentById = { ...parents };
+  for (const child of remaining) {
+    const childKey = threadDataKey(state.itemWorkspaceByThread, workspaceId, child.id);
+    if (threadParentById[childKey] === threadId) delete threadParentById[childKey];
+  }
+  return {
+    ...next,
+    threadParentById,
+    threadsByWorkspace: { ...state.threadsByWorkspace, [workspaceId]: remaining },
+    activeThreadIdByWorkspace:
+      state.activeThreadIdByWorkspace[workspaceId] === threadId
+        ? { ...state.activeThreadIdByWorkspace, [workspaceId]: null }
+        : state.activeThreadIdByWorkspace,
+  };
+}
+
 export function reduceThreadLifecycle(
   state: ThreadState,
   action: ThreadAction,
 ): ThreadState {
   switch (action.type) {
-    case "setActiveThreadId":
+    case "resetThread":
+      return resetThread(state, action);
+    case "setActiveThreadId": {
+      const key =
+        action.threadId &&
+        threadDataKey(state.itemWorkspaceByThread, action.workspaceId, action.threadId);
       return {
         ...state,
         activeThreadIdByWorkspace: {
           ...state.activeThreadIdByWorkspace,
           [action.workspaceId]: action.threadId,
         },
-        threadStatusById: action.threadId
+        threadStatusById: key
           ? {
               ...state.threadStatusById,
-              [action.threadId]: {
-                isProcessing:
-                  state.threadStatusById[action.threadId]?.isProcessing ?? false,
+              [key]: {
+                isProcessing: state.threadStatusById[key]?.isProcessing ?? false,
                 hasUnread: false,
-                isReviewing:
-                  state.threadStatusById[action.threadId]?.isReviewing ?? false,
-                processingStartedAt:
-                  state.threadStatusById[action.threadId]?.processingStartedAt ??
-                  null,
-                lastDurationMs:
-                  state.threadStatusById[action.threadId]?.lastDurationMs ?? null,
+                isReviewing: state.threadStatusById[key]?.isReviewing ?? false,
+                processingStartedAt: state.threadStatusById[key]?.processingStartedAt ?? null,
+                lastDurationMs: state.threadStatusById[key]?.lastDurationMs ?? null,
               },
             }
           : state.threadStatusById,
       };
+    }
     case "ensureThread": {
+      const key = threadDataKey(
+        state.itemWorkspaceByThread,
+        action.workspaceId,
+        action.threadId,
+      );
       const hidden =
         state.hiddenThreadIdsByWorkspace[action.workspaceId]?.[action.threadId] ??
         false;
@@ -69,7 +125,7 @@ export function reduceThreadLifecycle(
         },
         threadStatusById: {
           ...state.threadStatusById,
-          [action.threadId]: {
+          [key]: {
             isProcessing: false,
             hasUnread: false,
             isReviewing: false,
@@ -364,7 +420,11 @@ export function reduceThreadLifecycle(
     }
     case "setThreads": {
       const hidden = state.hiddenThreadIdsByWorkspace[action.workspaceId] ?? {};
-      const visibleThreads = action.threads.filter((thread) => !hidden[thread.id]);
+      const visibleThreads = action.threads.filter(
+        (thread) =>
+          !hidden[thread.id] &&
+          !state.threadResets[historyKey(action.workspaceId, thread.id)]?.deleted,
+      );
       const preserveAnchors = action.preserveAnchors === true;
       if (!preserveAnchors) {
         const currentActiveThreadId =

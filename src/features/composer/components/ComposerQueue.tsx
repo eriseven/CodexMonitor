@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import type { QueuedMessage } from "../../../types";
+import type { QueuedMessage, RecoveredMessage } from "../../../types";
 import {
   PopoverMenuItem,
   PopoverSurface,
@@ -9,6 +9,7 @@ import { useMenuController } from "../../app/hooks/useMenuController";
 
 type ComposerQueueProps = {
   queuedMessages: QueuedMessage[];
+  recoveredMessages?: RecoveredMessage[];
   pausedReason?: string | null;
   onEditQueued?: (item: QueuedMessage) => void;
   onDeleteQueued?: (id: string) => void;
@@ -16,17 +17,27 @@ type ComposerQueueProps = {
 
 export function ComposerQueue({
   queuedMessages,
+  recoveredMessages = [],
   pausedReason = null,
   onEditQueued,
   onDeleteQueued,
 }: ComposerQueueProps) {
-  if (queuedMessages.length === 0) {
+  if (!queuedMessages.length && !recoveredMessages.length) {
     return null;
   }
 
   return (
     <div className="composer-queue">
-      <div className="composer-queue-title">Queued</div>
+      {recoveredMessages.map((item) => (
+        <details key={item.id}>
+          <summary>Unsent text from changed thread {item.threadId}</summary>
+          <textarea readOnly aria-label="Unsent text" value={item.text} />
+          <button type="button" className="ghost" onClick={item.dismiss}>
+            Dismiss
+          </button>
+        </details>
+      ))}
+      {queuedMessages.length > 0 && <div className="composer-queue-title">Queued</div>}
       {pausedReason ? (
         <div className="composer-queue-hint">{pausedReason}</div>
       ) : null}

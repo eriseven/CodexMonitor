@@ -10,6 +10,7 @@ import type { ThreadAction } from "./useThreadsReducer";
 
 type UseThreadItemEventsOptions = {
   activeThreadId: string | null;
+  dataKey?: (workspaceId: string, threadId: string) => string;
   dispatch: Dispatch<ThreadAction>;
   getCustomName: (workspaceId: string, threadId: string) => string | undefined;
   markProcessing: (threadId: string, isProcessing: boolean) => void;
@@ -37,7 +38,10 @@ type UseThreadItemEventsOptions = {
   onReviewExited?: (workspaceId: string, threadId: string) => void;
 };
 
+const defaultKey = (_workspaceId: string, threadId: string) => threadId;
+
 export function useThreadItemEvents({
+  dataKey = defaultKey,
   activeThreadId,
   dispatch,
   getCustomName,
@@ -58,16 +62,28 @@ export function useThreadItemEvents({
       shouldMarkProcessing: boolean,
     ) => {
       dispatch({ type: "ensureThread", workspaceId, threadId });
-      if (shouldMarkProcessing) {
-        markProcessing(threadId, true);
+      const itemType = String(item?.type ?? "");
+      // Only an accepted start may mark the thread busy. The reducer rejects
+      // starts that race with a terminal tool snapshot.
+      const snapshotTool =
+        itemType === "mcpToolCall" ||
+        itemType === "fileChange" ||
+        itemType === "dynamicToolCall" ||
+        itemType === "imageGeneration";
+      if (
+        shouldMarkProcessing &&
+        !snapshotTool &&
+        itemType !== "sleep" &&
+        itemType !== "hookPrompt"
+      ) {
+        markProcessing(dataKey(workspaceId, threadId), true);
       }
       applyCollabThreadLinks(workspaceId, threadId, item);
-      const itemType = String(item?.type ?? "");
       if (itemType === "enteredReviewMode") {
-        markReviewing(threadId, true);
+        markReviewing(dataKey(workspaceId, threadId), true);
       } else if (itemType === "exitedReviewMode") {
-        markReviewing(threadId, false);
-        markProcessing(threadId, false);
+        markReviewing(dataKey(workspaceId, threadId), false);
+        markProcessing(dataKey(workspaceId, threadId), false);
         if (!shouldMarkProcessing) {
           onReviewExited?.(workspaceId, threadId);
         }
@@ -84,6 +100,7 @@ export function useThreadItemEvents({
       if (converted) {
         dispatch({
           type: "upsertItem",
+          ...(shouldMarkProcessing && snapshotTool ? { toolStartedAt: Date.now() } : {}),
           workspaceId,
           threadId,
           item:
@@ -96,6 +113,7 @@ export function useThreadItemEvents({
       safeMessageActivity();
     },
     [
+      dataKey,
       applyCollabThreadLinks,
       dispatch,
       getCustomName,
@@ -110,11 +128,11 @@ export function useThreadItemEvents({
 
   const handleToolOutputDelta = useCallback(
     (workspaceId: string, threadId: string, itemId: string, delta: string) => {
-      markProcessing(threadId, true);
+      markProcessing(dataKey(workspaceId, threadId), true);
       dispatch({ type: "appendToolOutput", workspaceId, threadId, itemId, delta });
       safeMessageActivity();
     },
-    [dispatch, markProcessing, safeMessageActivity],
+    [dataKey, dispatch, markProcessing, safeMessageActivity],
   );
 
   const handleTerminalInteraction = useCallback(
@@ -149,7 +167,7 @@ export function useThreadItemEvents({
       delta: string;
     }) => {
       dispatch({ type: "ensureThread", workspaceId, threadId });
-      markProcessing(threadId, true);
+      markProcessing(dataKey(workspaceId, threadId), true);
       const hasCustomName = Boolean(getCustomName(workspaceId, threadId));
       dispatch({
         type: "appendAgentDelta",
@@ -161,7 +179,7 @@ export function useThreadItemEvents({
         hasCustomName,
       });
     },
-    [dispatch, getCustomName, markProcessing],
+    [dataKey, dispatch, getCustomName, markProcessing],
   );
 
   const onAgentMessageCompleted = useCallback(
@@ -198,18 +216,23 @@ export function useThreadItemEvents({
       });
       dispatch({
         type: "setLastAgentMessage",
-        threadId,
+        threadId: dataKey(workspaceId, threadId),
         text,
         timestamp,
       });
       recordThreadActivity(workspaceId, threadId, timestamp);
       safeMessageActivity();
       if (threadId !== activeThreadId) {
-        dispatch({ type: "markUnread", threadId, hasUnread: true });
+        dispatch({
+          type: "markUnread",
+          threadId: dataKey(workspaceId, threadId),
+          hasUnread: true,
+        });
       }
     },
     [
       activeThreadId,
+      dataKey,
       dispatch,
       getCustomName,
       recordThreadActivity,
@@ -274,10 +297,16 @@ export function useThreadItemEvents({
   );
 
   const onFileChangeOutputDelta = useCallback(
-    (workspaceId: string, threadId: string, itemId: string, delta: string) => {
-      handleToolOutputDelta(workspaceId, threadId, itemId, delta);
+    (
+      workspaceId: string,
+      threadId: string,
+      itemId: string,
+      delta: string,
+      turnId?: string,
+    ) => {
+      dispatch({ type: "appendToolOutput", workspaceId, threadId, itemId, delta, turnId });
     },
-    [handleToolOutputDelta],
+    [dispatch],
   );
 
   return {

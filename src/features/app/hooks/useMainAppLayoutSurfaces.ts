@@ -41,6 +41,8 @@ type UseMainAppLayoutSurfacesArgs = {
   threadParentById: SidebarProps["threadParentById"];
   threadStatusById: ThreadState["threadStatusById"];
   threadResumeLoadingById: Record<string, boolean>;
+  activeRuntimeSettings?: LayoutNodesOptions["primary"]["messagesProps"]["runtimeSettings"];
+  activeNotices?: string[];
   activeHistory?: LayoutNodesOptions["primary"]["messagesProps"]["history"];
   loadOlderMessages?: LayoutNodesOptions["primary"]["messagesProps"]["onLoadOlderMessages"];
   threadListLoadingByWorkspace: SidebarProps["threadListLoadingByWorkspace"];
@@ -246,6 +248,8 @@ function buildPrimarySurface({
   threadParentById,
   threadStatusById,
   threadResumeLoadingById,
+  activeRuntimeSettings,
+  activeNotices,
   activeHistory,
   loadOlderMessages,
   threadListLoadingByWorkspace,
@@ -442,6 +446,8 @@ function buildPrimarySurface({
     },
     messagesProps: {
       items: activeItems,
+      runtimeSettings: activeRuntimeSettings,
+      notices: activeNotices,
       history: activeHistory,
       onLoadOlderMessages: loadOlderMessages,
       threadId: activeThreadId ?? null,
@@ -481,6 +487,7 @@ function buildPrimarySurface({
           onFileAutocompleteActiveChange: composerWorkspaceState.setFileAutocompleteActive,
           contextUsage: activeTokenUsage,
           queuedMessages: composerWorkspaceState.activeQueue,
+          recoveredMessages: composerWorkspaceState.recoveredMessages,
           queuePausedReason: composerWorkspaceState.queuePausedReason,
           sendLabel: pullRequestComposer.composerSendLabel ?? "Send",
           steerAvailable: composerWorkspaceState.steerAvailable,
@@ -957,6 +964,8 @@ export function useMainAppLayoutSurfaces({
   threadParentById,
   threadStatusById,
   threadResumeLoadingById,
+  activeRuntimeSettings,
+  activeNotices,
   activeHistory,
   loadOlderMessages,
   threadListLoadingByWorkspace,
@@ -1121,6 +1130,8 @@ export function useMainAppLayoutSurfaces({
     threadParentById,
     threadStatusById,
     threadResumeLoadingById,
+    activeRuntimeSettings,
+    activeNotices,
     activeHistory,
     loadOlderMessages,
     threadListLoadingByWorkspace,

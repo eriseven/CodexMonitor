@@ -13,7 +13,7 @@ export function useComposerImages({
   const [imagesByThread, setImagesByThread] = useState<Record<string, string[]>>({});
 
   const draftKey = useMemo(
-    () => activeThreadId ?? `draft-${activeWorkspaceId ?? "none"}`,
+    () => JSON.stringify([activeWorkspaceId, activeThreadId]),
     [activeThreadId, activeWorkspaceId],
   );
 
@@ -66,19 +66,27 @@ export function useComposerImages({
     });
   }, [draftKey]);
 
-  const setImagesForThread = useCallback((threadId: string, images: string[]) => {
-    setImagesByThread((prev) => ({ ...prev, [threadId]: images }));
-  }, []);
+  const setImagesForThread = useCallback(
+    (threadId: string, images: string[]) => {
+      const key = JSON.stringify([activeWorkspaceId, threadId]);
+      setImagesByThread((prev) => ({ ...prev, [key]: images }));
+    },
+    [activeWorkspaceId],
+  );
 
-  const removeImagesForThread = useCallback((threadId: string) => {
-    setImagesByThread((prev) => {
-      if (!(threadId in prev)) {
-        return prev;
-      }
-      const { [threadId]: _, ...rest } = prev;
-      return rest;
-    });
-  }, []);
+  const removeImagesForThread = useCallback(
+    (threadId: string) => {
+      const key = JSON.stringify([activeWorkspaceId, threadId]);
+      setImagesByThread((prev) => {
+        if (!(key in prev)) {
+          return prev;
+        }
+        const { [key]: _, ...rest } = prev;
+        return rest;
+      });
+    },
+    [activeWorkspaceId],
+  );
 
   return {
     activeImages,

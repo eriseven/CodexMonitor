@@ -24,6 +24,7 @@ import {
 import type { ThreadAction } from "./useThreadsReducer";
 
 type UseThreadTurnEventsOptions = {
+  dataKey?: (workspaceId: string, threadId: string) => string;
   dispatch: Dispatch<ThreadAction>;
   planByThreadRef: MutableRefObject<Record<string, TurnPlan | null>>;
   getCurrentRateLimits?: (workspaceId: string) => RateLimitSnapshot | null;
@@ -40,7 +41,10 @@ type UseThreadTurnEventsOptions = {
   recordThreadActivity: (workspaceId: string, threadId: string, timestamp?: number) => void;
 };
 
+const defaultKey = (_workspaceId: string, threadId: string) => threadId;
+
 export function useThreadTurnEvents({
+  dataKey = defaultKey,
   dispatch,
   planByThreadRef,
   getCurrentRateLimits,
@@ -59,6 +63,16 @@ export function useThreadTurnEvents({
   const immediateActiveTurnIdByThreadRef = useRef<Record<string, string | null>>({});
   const lastReducerActiveTurnIdByThreadRef = useRef<Record<string, string | null>>({});
   const hasOptimisticActiveTurnByThreadRef = useRef<Record<string, boolean>>({});
+
+  const forgetTurn = useCallback(
+    (key: string) => {
+      delete lastReducerActiveTurnIdByThreadRef.current[key];
+      delete immediateActiveTurnIdByThreadRef.current[key];
+      delete hasOptimisticActiveTurnByThreadRef.current[key];
+      pendingInterruptsRef.current.delete(key);
+    },
+    [pendingInterruptsRef],
+  );
 
   const getLatestKnownActiveTurnId = useCallback(
     (threadId: string) => {
@@ -229,16 +243,17 @@ export function useThreadTurnEvents({
   );
 
   const onTurnStarted = useCallback(
-    (workspaceId: string, threadId: string, turnId: string) => {
+    (workspaceId: string, rawId: string, turnId: string) => {
+      const threadId = dataKey(workspaceId, rawId);
       dispatch({
         type: "ensureThread",
         workspaceId,
-        threadId,
+        threadId: rawId,
       });
       if (pendingInterruptsRef.current.has(threadId)) {
         pendingInterruptsRef.current.delete(threadId);
         if (turnId) {
-          void interruptTurnService(workspaceId, threadId, turnId).catch(() => {});
+          void interruptTurnService(workspaceId, rawId, turnId).catch(() => {});
         }
         return;
       }
@@ -252,6 +267,7 @@ export function useThreadTurnEvents({
       }
     },
     [
+      dataKey,
       dispatch,
       getActiveTurnId,
       markProcessing,
@@ -261,11 +277,13 @@ export function useThreadTurnEvents({
   );
 
   const onTurnCompleted = useCallback(
-    (_workspaceId: string, threadId: string, turnId: string) => {
+    (workspaceId: string, rawId: string, turnId: string) => {
+      const threadId = dataKey(workspaceId, rawId);
       const activeTurnId = getLatestKnownActiveTurnId(threadId);
       if (turnId && activeTurnId && turnId !== activeTurnId) {
         return;
       }
+      dispatch({ type: "finishTools", workspaceId, threadId: rawId, turnId });
       markProcessing(threadId, false);
       resetThreadTurnState(
         {
@@ -281,6 +299,7 @@ export function useThreadTurnEvents({
       }
     },
     [
+      dataKey,
       dispatch,
       getLatestKnownActiveTurnId,
       markProcessing,
@@ -291,7 +310,8 @@ export function useThreadTurnEvents({
   );
 
   const onThreadStatusChanged = useCallback(
-    (workspaceId: string, threadId: string, status: Record<string, unknown>) => {
+    (workspaceId: string, rawId: string, status: Record<string, unknown>) => {
+      const threadId = dataKey(workspaceId, rawId);
       const statusType = normalizeThreadStatusType(status);
       if (!statusType) {
         return;
@@ -305,9 +325,10 @@ export function useThreadTurnEvents({
         statusType === "notloaded" ||
         statusType === "systemerror"
       ) {
+        dispatch({ type: "finishTools", workspaceId, threadId: rawId });
         markProcessing(threadId, false);
         if (statusType === "notloaded") {
-          setThreadLoaded(workspaceId, threadId, false);
+          setThreadLoaded(workspaceId, rawId, false);
           markReviewing(threadId, false);
         }
         resetThreadTurnState(
@@ -322,6 +343,8 @@ export function useThreadTurnEvents({
       }
     },
     [
+      dataKey,
+      dispatch,
       markProcessing,
       markReviewing,
       pendingInterruptsRef,
@@ -331,8 +354,10 @@ export function useThreadTurnEvents({
   );
 
   const onThreadClosed = useCallback(
-    (workspaceId: string, threadId: string) => {
-      setThreadLoaded(workspaceId, threadId, false);
+    (workspaceId: string, rawId: string) => {
+      const threadId = dataKey(workspaceId, rawId);
+      setThreadLoaded(workspaceId, rawId, false);
+      dispatch({ type: "finishTools", workspaceId, threadId: rawId });
       markProcessing(threadId, false);
       markReviewing(threadId, false);
       resetThreadTurnState(
@@ -346,6 +371,8 @@ export function useThreadTurnEvents({
       setActiveTurnId(threadId, null);
     },
     [
+      dataKey,
+      dispatch,
       markProcessing,
       markReviewing,
       pendingInterruptsRef,
@@ -357,11 +384,12 @@ export function useThreadTurnEvents({
   const onTurnPlanUpdated = useCallback(
     (
       workspaceId: string,
-      threadId: string,
+      rawId: string,
       turnId: string,
       payload: { explanation: unknown; plan: unknown },
     ) => {
-      dispatch({ type: "ensureThread", workspaceId, threadId });
+      const threadId = dataKey(workspaceId, rawId);
+      dispatch({ type: "ensureThread", workspaceId, threadId: rawId });
       const normalized = normalizePlanUpdate(
         turnId,
         payload.explanation,
@@ -369,31 +397,29 @@ export function useThreadTurnEvents({
       );
       dispatch({ type: "setThreadPlan", threadId, plan: normalized });
     },
-    [dispatch],
+    [dataKey, dispatch],
   );
 
   const onTurnDiffUpdated = useCallback(
-    (workspaceId: string, threadId: string, diff: string) => {
-      dispatch({ type: "ensureThread", workspaceId, threadId });
+    (workspaceId: string, rawId: string, diff: string) => {
+      const threadId = dataKey(workspaceId, rawId);
+      dispatch({ type: "ensureThread", workspaceId, threadId: rawId });
       dispatch({ type: "setThreadTurnDiff", threadId, diff });
     },
-    [dispatch],
+    [dataKey, dispatch],
   );
 
   const onThreadTokenUsageUpdated = useCallback(
-    (
-      workspaceId: string,
-      threadId: string,
-      tokenUsage: Record<string, unknown> | null,
-    ) => {
-      dispatch({ type: "ensureThread", workspaceId, threadId });
+    (workspaceId: string, rawId: string, tokenUsage: Record<string, unknown> | null) => {
+      const threadId = dataKey(workspaceId, rawId);
+      dispatch({ type: "ensureThread", workspaceId, threadId: rawId });
       dispatch({
         type: "setThreadTokenUsage",
         threadId,
         tokenUsage: normalizeTokenUsage(tokenUsage),
       });
     },
-    [dispatch],
+    [dataKey, dispatch],
   );
 
   const onAccountRateLimitsUpdated = useCallback(
@@ -411,10 +437,11 @@ export function useThreadTurnEvents({
   const onTurnError = useCallback(
     (
       workspaceId: string,
-      threadId: string,
+      rawId: string,
       turnId: string,
       payload: { message: string; willRetry: boolean },
     ) => {
+      const threadId = dataKey(workspaceId, rawId);
       if (payload.willRetry) {
         return;
       }
@@ -422,7 +449,8 @@ export function useThreadTurnEvents({
       if (turnId && activeTurnId && turnId !== activeTurnId) {
         return;
       }
-      dispatch({ type: "ensureThread", workspaceId, threadId });
+      dispatch({ type: "finishTools", workspaceId, threadId: rawId, turnId });
+      dispatch({ type: "ensureThread", workspaceId, threadId: rawId });
       markProcessing(threadId, false);
       markReviewing(threadId, false);
       resetThreadTurnState(
@@ -441,6 +469,7 @@ export function useThreadTurnEvents({
       safeMessageActivity();
     },
     [
+      dataKey,
       dispatch,
       getLatestKnownActiveTurnId,
       markProcessing,
@@ -453,6 +482,7 @@ export function useThreadTurnEvents({
   );
 
   return {
+    forgetTurn,
     onThreadStarted,
     onThreadNameUpdated,
     onThreadArchived,

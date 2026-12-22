@@ -1,6 +1,7 @@
 import type { ResumeHydrationPlan } from "@threads/utils/threadActionHelpers";
 import type { ThreadAction, ThreadState } from "../useThreadsReducer";
 import {
+  historyItemKey,
   mergeHistoryPage,
   threadDataKey,
   type HistoryChanges,
@@ -63,10 +64,11 @@ function hydrate(
   changes: HistoryChanges,
 ) {
   let next = state;
+  const key = threadDataKey(state.itemWorkspaceByThread, workspaceId, threadId);
   if (!changes.turn && !changes.processing) {
     next = reduceThreadLifecycle(next, {
       type: "markProcessing",
-      threadId,
+      threadId: key,
       isProcessing: plan.shouldMarkProcessing,
       timestamp: plan.processingTimestamp,
     });
@@ -74,14 +76,14 @@ function hydrate(
   if (!changes.turn && (!changes.processing || plan.resumedActiveTurnId)) {
     next = reduceThreadLifecycle(next, {
       type: "setActiveTurnId",
-      threadId,
+      threadId: key,
       turnId: plan.resumedActiveTurnId,
     });
   }
   if (!changes.review && plan.reviewing !== null) {
     next = reduceThreadLifecycle(next, {
       type: "markReviewing",
-      threadId,
+      threadId: key,
       isReviewing: plan.reviewing,
     });
   }
@@ -96,7 +98,7 @@ function hydrate(
   if (!changes.preview && plan.lastMessageText && plan.lastMessageTimestamp !== null) {
     next = reduceThreadSnapshots(next, {
       type: "setLastAgentMessage",
-      threadId,
+      threadId: key,
       text: plan.lastMessageText,
       timestamp: plan.lastMessageTimestamp,
     });
@@ -177,7 +179,7 @@ export function reduceHistory(state: ThreadState, action: HistoryAction): Thread
   const current = state.itemsByThread[key] ?? [];
   const limit = state.maxItemsPerThread;
   const activeTurn = changes?.turn
-    ? state.activeTurnIdByThread[threadId]
+    ? state.activeTurnIdByThread[key]
     : plan?.resumedActiveTurnId;
   const { items, truncated } = mergeHistoryPage(current, page, changes, limit, activeTurn);
   const seen = new Set(changes ? [] : previous.seen);
@@ -249,12 +251,17 @@ export function trackHistoryChanges(
     if (action.type === "markReviewing") changes.review = true;
     if (action.type === "setLastAgentMessage") changes.preview = true;
     if (action.type === "setThreadName" || before !== after) changes.name = true;
-    const itemId =
-      "itemId" in action
-        ? action.itemId
-        : action.type === "upsertItem"
-          ? action.item.id
-          : null;
+    let itemId = "itemId" in action ? action.itemId : null;
+    if (action.type === "upsertItem" && before !== after) {
+      itemId = historyItemKey(action.item);
+      if (action.toolStartedAt !== undefined) changes.processing = true;
+    }
+    if (action.type === "toolUpdate" || action.type === "appendToolOutput") {
+      const tool = after?.find(
+        (row) => row.id === action.itemId && (!action.turnId || row.turnId === action.turnId),
+      );
+      itemId = tool && before !== after ? historyItemKey(tool) : null;
+    }
     if (itemId) {
       changes.changed = new Set(changes.changed).add(itemId);
       if (action.type === "appendAgentDelta" || action.type === "completeAgentMessage") {

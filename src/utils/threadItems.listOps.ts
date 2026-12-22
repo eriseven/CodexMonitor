@@ -1,5 +1,5 @@
 import type { ConversationItem } from "../types";
-import { normalizeThreadTimestamp } from "./threadItems.shared";
+import { isStaleToolStart, normalizeThreadTimestamp } from "./threadItems.shared";
 
 function mergeUserInputQuestions(
   existing: Extract<ConversationItem, { kind: "userInput" }>["questions"],
@@ -26,7 +26,11 @@ function mergeUserInputQuestions(
 }
 
 export function upsertItem(list: ConversationItem[], item: ConversationItem) {
-  const index = list.findIndex((entry) => entry.id === item.id);
+  const index = list.findIndex(
+    (entry) =>
+      entry.id === item.id &&
+      (item.kind !== "tool" || !entry.turnId || !item.turnId || entry.turnId === item.turnId),
+  );
   if (index === -1) {
     return [...list, item];
   }
@@ -80,6 +84,16 @@ export function upsertItem(list: ConversationItem[], item: ConversationItem) {
   }
 
   if (existing.kind === "tool" && item.kind === "tool") {
+    if (isStaleToolStart(existing, item)) return list;
+    if (item.toolType === "fileChange" || item.toolType === "mcpToolCall" || item.activity) {
+      next[index] = {
+        ...item,
+        turnId: item.turnId ?? existing.turnId,
+        progress: item.status === "inProgress" ? existing.progress : undefined,
+        fileOutput: existing.fileOutput,
+      };
+      return next;
+    }
     const existingOutput = existing.output ?? "";
     const incomingOutput = item.output ?? "";
     const hasIncomingOutput = incomingOutput.trim().length > 0;

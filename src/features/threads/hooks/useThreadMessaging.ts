@@ -43,6 +43,8 @@ import {
 } from "./threadMessagingHelpers";
 
 type UseThreadMessagingOptions = {
+  isThreadCurrent?: (workspaceId: string, threadId: string) => boolean;
+  dataKey?: (workspaceId: string, threadId: string) => string;
   activeWorkspace: WorkspaceInfo | null;
   activeThreadId: string | null;
   accessMode?: "read-only" | "current" | "full-access";
@@ -99,7 +101,11 @@ type UseThreadMessagingOptions = {
   renameThread?: (workspaceId: string, threadId: string, name: string) => void;
 };
 
+const defaultKey = (_workspaceId: string, threadId: string) => threadId;
+
 export function useThreadMessaging({
+  isThreadCurrent,
+  dataKey = defaultKey,
   activeWorkspace,
   activeThreadId,
   accessMode,
@@ -143,6 +149,9 @@ export function useThreadMessaging({
       images: string[] = [],
       options?: SendMessageOptions,
     ): Promise<SendMessageResult> => {
+      const valid = () => isThreadCurrent?.(workspace.id, threadId) ?? true;
+      if (!valid()) return { status: "blocked", invalidated: true };
+      const key = dataKey(workspace.id, threadId);
       const messageText = text.trim();
       if (!messageText && images.length === 0) {
         return { status: "blocked" };
@@ -151,14 +160,14 @@ export function useThreadMessaging({
       if (!options?.skipPromptExpansion) {
         const promptExpansion = expandCustomPromptText(messageText, customPrompts);
         if (promptExpansion && "error" in promptExpansion) {
-          pushThreadErrorMessage(threadId, promptExpansion.error);
+          pushThreadErrorMessage(key, promptExpansion.error);
           safeMessageActivity();
           return { status: "blocked" };
         }
         finalText = promptExpansion?.expanded ?? messageText;
       }
-      const isProcessing = threadStatusById[threadId]?.isProcessing ?? false;
-      const activeTurnId = activeTurnIdByThread[threadId] ?? null;
+      const isProcessing = threadStatusById[key]?.isProcessing ?? false;
+      const activeTurnId = activeTurnIdByThread[key] ?? null;
       const {
         resolvedModel,
         resolvedEffort,
@@ -204,7 +213,7 @@ export function useThreadMessaging({
         threadId,
         timestamp,
       });
-      markProcessing(threadId, true);
+      markProcessing(key, true);
       safeMessageActivity();
       onDebug?.({
         id: `${Date.now()}-${shouldSteer ? "client-turn-steer" : "client-turn-start"}`,
@@ -216,7 +225,7 @@ export function useThreadMessaging({
           threadId,
           turnId: activeTurnId,
           text: finalText,
-          images,
+          imageCount: images.length,
           model: resolvedModel,
           effort: resolvedEffort,
           serviceTier: resolvedServiceTier,
@@ -235,6 +244,7 @@ export function useThreadMessaging({
         ) {
           await ensureWorkspaceRuntimeCodexArgs(workspace.id, threadId);
         }
+        if (!valid()) return { status: "blocked", invalidated: true };
         const response: Record<string, unknown> = shouldSteer
           ? (await (appMentions.length > 0
             ? steerTurnService(
@@ -268,30 +278,30 @@ export function useThreadMessaging({
           )) as Record<string, unknown>;
 
         const rpcError = extractRpcErrorMessage(response);
+        if (!valid()) {
+          return rpcError ? { status: "blocked", invalidated: true } : { status: "sent" };
+        }
 
         onDebug?.({
           id: `${Date.now()}-${requestMode === "steer" ? "server-turn-steer" : "server-turn-start"}`,
           timestamp: Date.now(),
           source: "server",
           label: requestMode === "steer" ? "turn/steer response" : "turn/start response",
-          payload: response,
+          payload: { workspaceId: workspace.id, threadId, failed: Boolean(rpcError) },
         });
         if (rpcError) {
           if (requestMode !== "steer") {
-            markProcessing(threadId, false);
-            setActiveTurnId(threadId, null);
-            pushThreadErrorMessage(threadId, `Turn failed to start: ${rpcError}`);
+            markProcessing(key, false);
+            setActiveTurnId(key, null);
+            pushThreadErrorMessage(key, `Turn failed to start: ${rpcError}`);
             safeMessageActivity();
             return { status: "blocked" };
           }
           if (isStaleSteerTurnError(rpcError)) {
-            markProcessing(threadId, false);
-            setActiveTurnId(threadId, null);
+            markProcessing(key, false);
+            setActiveTurnId(key, null);
           }
-          pushThreadErrorMessage(
-            threadId,
-            `Turn steer failed: ${rpcError}`,
-          );
+          pushThreadErrorMessage(key, `Turn steer failed: ${rpcError}`);
           safeMessageActivity();
           return { status: "steer_failed" };
         }
@@ -299,7 +309,7 @@ export function useThreadMessaging({
           const result = (response?.result ?? response) as Record<string, unknown>;
           const steeredTurnId = asString(result?.turnId ?? result?.turn_id ?? "");
           if (steeredTurnId) {
-            setActiveTurnId(threadId, steeredTurnId);
+            setActiveTurnId(key, steeredTurnId);
           }
           return { status: "sent" };
         }
@@ -309,22 +319,23 @@ export function useThreadMessaging({
           | null;
         const turnId = asString(turn?.id ?? "");
         if (!turnId) {
-          markProcessing(threadId, false);
-          setActiveTurnId(threadId, null);
-          pushThreadErrorMessage(threadId, "Turn failed to start.");
+          markProcessing(key, false);
+          setActiveTurnId(key, null);
+          pushThreadErrorMessage(key, "Turn failed to start.");
           safeMessageActivity();
           return { status: "blocked" };
         }
-        setActiveTurnId(threadId, turnId);
+        setActiveTurnId(key, turnId);
         return { status: "sent" };
       } catch (error) {
+        if (!valid()) return { status: "blocked", invalidated: true };
         const errorMessage = error instanceof Error ? error.message : String(error);
         if (requestMode !== "steer") {
-          markProcessing(threadId, false);
-          setActiveTurnId(threadId, null);
+          markProcessing(key, false);
+          setActiveTurnId(key, null);
         } else if (isStaleSteerTurnError(errorMessage)) {
-          markProcessing(threadId, false);
-          setActiveTurnId(threadId, null);
+          markProcessing(key, false);
+          setActiveTurnId(key, null);
         }
         onDebug?.({
           id: `${Date.now()}-${requestMode === "steer" ? "client-turn-steer-error" : "client-turn-start-error"}`,
@@ -334,7 +345,7 @@ export function useThreadMessaging({
           payload: errorMessage,
         });
         pushThreadErrorMessage(
-          threadId,
+          key,
           requestMode === "steer"
             ? `Turn steer failed: ${errorMessage}`
             : errorMessage,
@@ -344,6 +355,8 @@ export function useThreadMessaging({
       }
     },
     [
+      dataKey,
+      isThreadCurrent,
       accessMode,
       collaborationMode,
       customPrompts,
@@ -383,7 +396,7 @@ export function useThreadMessaging({
       const promptExpansion = expandCustomPromptText(messageText, customPrompts);
       if (promptExpansion && "error" in promptExpansion) {
         if (activeThreadId) {
-          pushThreadErrorMessage(activeThreadId, promptExpansion.error);
+          pushThreadErrorMessage(dataKey(activeWorkspace.id, activeThreadId), promptExpansion.error);
           safeMessageActivity();
         } else {
           onDebug?.({
@@ -411,6 +424,7 @@ export function useThreadMessaging({
       activeThreadId,
       activeWorkspace,
       customPrompts,
+      dataKey,
       ensureThreadForActiveWorkspace,
       onDebug,
       pushThreadErrorMessage,
@@ -436,17 +450,24 @@ export function useThreadMessaging({
     if (!activeWorkspace || !activeThreadId) {
       return;
     }
-    const activeTurnId = activeTurnIdByThread[activeThreadId] ?? null;
+    const key = dataKey(activeWorkspace.id, activeThreadId);
+    const activeTurnId = activeTurnIdByThread[key] ?? null;
     const turnId = activeTurnId ?? "pending";
-    markProcessing(activeThreadId, false);
-    setActiveTurnId(activeThreadId, null);
+    dispatch({
+      type: "finishTools",
+      workspaceId: activeWorkspace.id,
+      threadId: activeThreadId,
+      turnId: activeTurnId ?? undefined,
+    });
+    markProcessing(key, false);
+    setActiveTurnId(key, null);
     dispatch({
       type: "addAssistantMessage",
-      threadId: activeThreadId,
+      threadId: key,
       text: "Session stopped.",
     });
     if (!activeTurnId) {
-      pendingInterruptsRef.current.add(activeThreadId);
+      pendingInterruptsRef.current.add(key);
     }
     onDebug?.({
       id: `${Date.now()}-client-turn-interrupt`,
@@ -486,6 +507,7 @@ export function useThreadMessaging({
     activeThreadId,
     activeTurnIdByThread,
     activeWorkspace,
+    dataKey,
     dispatch,
     markProcessing,
     onDebug,
@@ -519,8 +541,9 @@ export function useThreadMessaging({
         } else {
           reviewId = threadId;
         }
-        markProcessing(reviewId, true);
-        markReviewing(reviewId, true);
+        const reviewKey = dataKey(workspaceId, reviewId);
+        markProcessing(reviewKey, true);
+        markReviewing(reviewKey, true);
         safeMessageActivity();
         onDebug?.({
           id: `${Date.now()}-client-review-start`,
@@ -552,9 +575,10 @@ export function useThreadMessaging({
       } catch (error) {
         finishStart?.(false);
         if (reviewId) {
-          markProcessing(reviewId, false);
-          markReviewing(reviewId, false);
-          setActiveTurnId(reviewId, null);
+          const reviewKey = dataKey(workspaceId, reviewId);
+          markProcessing(reviewKey, false);
+          markReviewing(reviewKey, false);
+          setActiveTurnId(reviewKey, null);
         }
         const message = error instanceof Error ? error.message : String(error);
         onDebug?.({
@@ -564,7 +588,7 @@ export function useThreadMessaging({
           label: "review/start error",
           payload: message,
         });
-        pushThreadErrorMessage(threadId, `Review failed to start: ${message}`);
+        pushThreadErrorMessage(dataKey(workspaceId, threadId), `Review failed to start: ${message}`);
         safeMessageActivity();
         return false;
       }
@@ -580,6 +604,7 @@ export function useThreadMessaging({
     },
     [
       activeWorkspace,
+      dataKey,
       ensureThreadForActiveWorkspace,
       ensureThreadForWorkspace,
       getCustomName,
@@ -884,7 +909,7 @@ export function useThreadMessaging({
       if (!activeWorkspace) {
         return;
       }
-      if (activeThreadId && threadStatusById[activeThreadId]?.isProcessing) {
+      if (activeThreadId && threadStatusById[dataKey(activeWorkspace.id, activeThreadId)]?.isProcessing) {
         return;
       }
       const threadId = activeThreadId ?? (await ensureThreadForActiveWorkspace());
@@ -897,6 +922,7 @@ export function useThreadMessaging({
     [
       activeThreadId,
       activeWorkspace,
+      dataKey,
       ensureThreadForActiveWorkspace,
       refreshThread,
       safeMessageActivity,
@@ -917,7 +943,7 @@ export function useThreadMessaging({
         await compactThreadService(activeWorkspace.id, threadId);
       } catch (error) {
         pushThreadErrorMessage(
-          threadId,
+          dataKey(activeWorkspace.id, threadId),
           error instanceof Error
             ? error.message
             : "Failed to start context compaction.",
@@ -929,6 +955,7 @@ export function useThreadMessaging({
     [
       activeThreadId,
       activeWorkspace,
+      dataKey,
       ensureThreadForActiveWorkspace,
       pushThreadErrorMessage,
       safeMessageActivity,

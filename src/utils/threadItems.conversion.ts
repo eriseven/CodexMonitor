@@ -1,3 +1,4 @@
+import { buildActivityItem } from "./threadItems.activity";
 import type { ConversationItem } from "../types";
 import { parseCollabToolCallItem } from "./threadItems.collab";
 import { asNumber, asString } from "./threadItems.shared";
@@ -203,7 +204,7 @@ export function buildConversationItem(
       text: asString(item.review ?? ""),
     };
   }
-  return null;
+  return buildActivityItem(item);
 }
 
 export function buildConversationItemFromThreadItem(

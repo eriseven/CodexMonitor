@@ -1,3 +1,4 @@
+import { isStaleToolStart } from "@utils/threadItems.shared";
 import type { ConversationItem } from "@/types";
 import { buildItemsFromThread, prepareThreadItems } from "@utils/threadItems";
 import { mergeStreamingText } from "./threadReducer/common";
@@ -141,6 +142,12 @@ function alignLegacyRows(page: HistoryPage, current: ConversationItem[]) {
   });
 }
 
+export function historyItemKey(item: ConversationItem) {
+  return item.kind === "tool" && item.turnId
+    ? JSON.stringify([item.turnId, item.id])
+    : item.id;
+}
+
 export function mergeHistoryPage(
   current: ConversationItem[],
   page: HistoryPage,
@@ -151,11 +158,33 @@ export function mergeHistoryPage(
   // Older reads never rewrite an existing row. A fresh first page replaces the
   // prior snapshot, retaining local-only rows and updates since the request began.
   const incoming = page.mode === "legacy" ? alignLegacyRows(page, current) : page.items;
-  const local = new Map(current.map((item) => [item.id, item]));
+  const local = new Map(current.map((item) => [historyItemKey(item), item]));
   const merged = new Map<string, ConversationItem>();
-  for (const item of incoming) {
-    const existing = local.get(item.id);
+  for (const incomingItem of incoming) {
+    const key = historyItemKey(incomingItem);
+    const existing = local.get(key);
     if (!changes && existing) continue;
+    // Progress and file output deltas are not stored in ThreadItem snapshots.
+    const item =
+      existing?.kind === "tool" &&
+      incomingItem.kind === "tool" &&
+      existing.toolType === incomingItem.toolType &&
+      (existing.fileOutput || existing.progress)
+        ? {
+            ...incomingItem,
+            fileOutput: existing.fileOutput,
+            progress: incomingItem.status === "inProgress" ? existing.progress : undefined,
+          }
+        : incomingItem;
+    // A persisted terminal result wins over transient progress received in flight.
+    if (existing && isStaleToolStart(item, existing)) {
+      merged.set(key, item);
+      continue;
+    }
+    if (existing && isStaleToolStart(existing, item)) {
+      merged.set(key, existing);
+      continue;
+    }
     if (
       existing &&
       changes &&
@@ -165,19 +194,15 @@ export function mergeHistoryPage(
       item.kind === "message" &&
       existing.text.startsWith(item.text)
     ) {
-      merged.set(item.id, existing);
-    } else if (existing && changes?.changed.has(item.id)) {
+      merged.set(key, existing);
+    } else if (existing && changes?.changed.has(key)) {
       const live = { ...existing, turnId: item.turnId };
-      if (
-        changes.streaming.has(item.id) &&
-        live.kind === "message" &&
-        item.kind === "message"
-      ) {
+      if (changes.streaming.has(key) && live.kind === "message" && item.kind === "message") {
         live.text = mergeStreamingText(item.text, live.text);
       }
-      merged.set(item.id, live);
+      merged.set(key, live);
     } else {
-      merged.set(item.id, item);
+      merged.set(key, item);
     }
   }
   // Anchor pending/local rows to their next shared ID. Appending all unmatched
@@ -186,20 +211,21 @@ export function mergeHistoryPage(
   const ordered: ConversationItem[] = [];
   let unmatched: ConversationItem[] = [];
   for (const item of current) {
-    if (merged.has(item.id)) {
-      if (unmatched.length) before.set(item.id, unmatched);
+    const key = historyItemKey(item);
+    if (merged.has(key)) {
+      if (unmatched.length) before.set(key, unmatched);
       unmatched = [];
     } else if (
       !changes ||
       !item.turnId ||
       item.turnId === activeTurnId ||
-      changes.changed.has(item.id)
+      changes.changed.has(key)
     ) {
       unmatched.push(item);
     }
   }
-  for (const item of merged.values()) {
-    for (const localItem of before.get(item.id) ?? []) ordered.push(localItem);
+  for (const [key, item] of merged) {
+    for (const localItem of before.get(key) ?? []) ordered.push(localItem);
     ordered.push(item);
   }
   const rows = ordered.concat(unmatched);

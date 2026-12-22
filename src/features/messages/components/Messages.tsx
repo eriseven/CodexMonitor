@@ -3,6 +3,7 @@ import ChevronDown from "lucide-react/dist/esm/icons/chevron-down";
 import ChevronUp from "lucide-react/dist/esm/icons/chevron-up";
 import type {
   ConversationItem,
+  ThreadRuntime,
   OpenAppTarget,
   RequestUserInputRequest,
   InputResponse,
@@ -17,6 +18,7 @@ import {
   MessageRow,
   ReasoningRow,
   ReviewRow,
+  ActivityRow,
   ToolRow,
   UserInputRow,
   WorkingIndicator,
@@ -25,6 +27,8 @@ import type { HistoryView } from "./useMessageScroll";
 import { useMessagesViewState } from "./useMessagesViewState";
 
 type MessagesProps = {
+  runtimeSettings?: ThreadRuntime["settings"];
+  notices?: string[];
   items: ConversationItem[];
   threadId: string | null;
   workspaceId?: string | null;
@@ -98,6 +102,8 @@ export const Messages = memo(function Messages({
   isThinking,
   isLoadingMessages = false,
   history,
+  notices,
+  runtimeSettings,
   onLoadOlderMessages,
   processingStartedAt = null,
   lastDurationMs = null,
@@ -257,10 +263,19 @@ export const Messages = memo(function Messages({
       return <DiffRow key={item.id} item={item} />;
     }
     if (item.kind === "tool") {
+      if (item.activity) {
+        return (
+          <ActivityRow
+            key={JSON.stringify([item.turnId, item.id])}
+            item={item}
+            onOpenThreadLink={onOpenThreadLink ? handleOpenThreadLink : undefined}
+          />
+        );
+      }
       const isExpanded = expandedItems.has(item.id);
       return (
         <ToolRow
-          key={item.id}
+          key={JSON.stringify([item.turnId, item.id])}
           item={item}
           isExpanded={isExpanded}
           onToggle={toggleExpanded}
@@ -336,6 +351,19 @@ export const Messages = memo(function Messages({
           }
           return renderItem(entry.item);
         })}
+        {notices?.map((notice) => (
+          <div role="status" className="tool-inline-detail" key={notice}>
+            {notice}
+          </div>
+        ))}
+        {runtimeSettings && (
+          <div className="tool-inline-detail tool-inline-muted">
+            Session model: {runtimeSettings.model} · Effort:{" "}
+            {runtimeSettings.effort === null
+              ? "default"
+              : (runtimeSettings.effort ?? "unknown")}
+          </div>
+        )}
         {planFollowupNode}
         {userInputNode}
         <WorkingIndicator

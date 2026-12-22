@@ -138,12 +138,32 @@ export type ConversationItem = { turnId?: string } & (
       output?: string;
       durationMs?: number | null;
       changes?: { path: string; kind?: string; diff?: string }[];
+      progress?: string;
+      fileOutput?: string;
+      activity?: boolean;
+      preview?: string;
+      agentThreadId?: string;
+      visibleAgentName?: string;
       collabSender?: CollabAgentRef;
       collabReceiver?: CollabAgentRef;
       collabReceivers?: CollabAgentRef[];
       collabStatuses?: CollabAgentStatus[];
     }
 );
+
+export type RecoveredMessage = {
+  id: string;
+  threadId: string;
+  text: string;
+  dismiss: () => void;
+};
+
+export type ThreadResets = Record<string, { generation: number; deleted: boolean }>;
+
+export type ThreadRuntime = {
+  settings?: { model: string; effort?: string | null };
+  notices?: string[];
+};
 
 export type ThreadSummary = {
   id: string;
@@ -215,6 +235,7 @@ export type FollowUpMessageBehavior = "queue" | "steer";
 export type ComposerSendIntent = "default" | "queue" | "steer";
 export type SendMessageResult = {
   status: "sent" | "blocked" | "steer_failed";
+  invalidated?: boolean;
 };
 
 export type ComposerEditorPreset = "default" | "helpful" | "smart";

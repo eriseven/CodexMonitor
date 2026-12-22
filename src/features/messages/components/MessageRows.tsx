@@ -688,6 +688,46 @@ export const UserInputRow = memo(function UserInputRow({
   );
 });
 
+export function ActivityRow({
+  item,
+  onOpenThreadLink,
+}: Pick<ToolRowProps, "item" | "onOpenThreadLink">) {
+  const [failedPreview, setFailedPreview] = useState<string>();
+  const agent = item.agentThreadId;
+  return (
+    <div data-history-id={item.id} className="tool-inline tool-inline-row">
+      <div className="tool-inline-content">
+        <div className="tool-inline-summary">
+          <span className="tool-inline-label">{item.title}</span>
+          {item.status && <span className="tool-inline-status">{item.status}</span>}
+          {agent && item.visibleAgentName && onOpenThreadLink && (
+            <button
+              className="ghost tool-inline-action"
+              type="button"
+              onClick={() => onOpenThreadLink(agent)}
+            >
+              {item.visibleAgentName}
+            </button>
+          )}
+        </div>
+        {item.detail && <div className="tool-inline-detail">{item.detail}</div>}
+        {item.preview &&
+          (failedPreview === item.preview ? (
+            <span className="tool-inline-muted">Preview unavailable</span>
+          ) : (
+            <img
+              className="generated-image-preview"
+              src={item.preview}
+              alt="Generated image"
+              loading="lazy"
+              onError={() => setFailedPreview(item.preview)}
+            />
+          ))}
+      </div>
+    </div>
+  );
+}
+
 export const ToolRow = memo(function ToolRow({
   item,
   isExpanded,
@@ -830,6 +870,14 @@ export const ToolRow = memo(function ToolRow({
             <span className="tool-inline-status">{inlineStatus}</span>
           )}
         </button>
+        {item.progress && (
+          <div className="tool-inline-detail" role="status">
+            {item.progress}
+          </div>
+        )}
+        {isExpanded && item.fileOutput && (
+          <pre className="tool-inline-output">{item.fileOutput}</pre>
+        )}
         {isExpanded && summary.detail && !isFileChange && (
           <div className="tool-inline-detail">{summary.detail}</div>
         )}

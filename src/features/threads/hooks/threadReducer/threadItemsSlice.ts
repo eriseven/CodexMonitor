@@ -1,6 +1,12 @@
+import { reduceThreadLifecycle } from "./threadLifecycleSlice";
 import { threadDataKey } from "../threadHistory";
 import type { ConversationItem } from "@/types";
-import { normalizeItem, prepareThreadItems, upsertItem } from "@utils/threadItems";
+import {
+  buildConversationItem,
+  normalizeItem,
+  prepareThreadItems,
+  upsertItem,
+} from "@utils/threadItems";
 import type { ThreadAction, ThreadState } from "../useThreadsReducer";
 import {
   addSummaryBoundary,
@@ -140,7 +146,19 @@ export function reduceThreadItems(state: ThreadState, action: ThreadAction): Thr
         }
       }
       const nextItem = ensureUniqueReviewId(list, item);
-      const updatedItems = prepareThreadItems(upsertItem(list, nextItem), { maxItemsPerThread: state.maxItemsPerThread });
+      const upserted = upsertItem(list, nextItem);
+      if (upserted === list) return state;
+      if (action.toolStartedAt !== undefined) {
+        state = reduceThreadLifecycle(state, {
+          type: "markProcessing",
+          threadId: key,
+          isProcessing: true,
+          timestamp: action.toolStartedAt,
+        });
+      }
+      const updatedItems = prepareThreadItems(upserted, {
+        maxItemsPerThread: state.maxItemsPerThread,
+      });
       let nextThreadsByWorkspace = state.threadsByWorkspace;
       if (isUserMessage) {
         const threads = state.threadsByWorkspace[action.workspaceId] ?? [];
@@ -321,17 +339,71 @@ export function reduceThreadItems(state: ThreadState, action: ThreadAction): Thr
         },
       };
     }
+    case "finishTools": {
+      const list = state.itemsByThread[key] ?? [];
+      let changed = false;
+      const items = list.map((item) => {
+        if (
+          item.kind !== "tool" ||
+          item.status !== "inProgress" ||
+          (item.toolType !== "fileChange" && item.toolType !== "mcpToolCall") ||
+          (action.turnId && action.turnId !== item.turnId)
+        )
+          return item;
+        changed = true;
+        return { ...item, progress: undefined, status: "interrupted" };
+      });
+      return changed
+        ? { ...state, itemsByThread: { ...state.itemsByThread, [key]: items } }
+        : state;
+    }
+    case "toolUpdate": {
+      const list = state.itemsByThread[key] ?? [];
+      const index = list.findIndex(
+        (entry) => entry.id === action.itemId && entry.turnId === action.turnId,
+      );
+      const tool = list[index];
+      if (
+        tool?.kind !== "tool" ||
+        tool.toolType !== action.toolType ||
+        tool.status !== "inProgress"
+      )
+        return state;
+      const next = [...list];
+      if (action.toolType === "mcpToolCall") {
+        if (tool.progress === action.message) return state;
+        next[index] = { ...tool, progress: action.message };
+      } else {
+        const snapshot = buildConversationItem({
+          type: "fileChange",
+          id: tool.id,
+          changes: action.changes,
+          status: tool.status,
+        });
+        if (snapshot?.kind !== "tool") return state;
+        next[index] = normalizeItem({ ...tool, ...snapshot });
+      }
+      return { ...state, itemsByThread: { ...state.itemsByThread, [key]: next } };
+    }
     case "appendToolOutput": {
       const list = state.itemsByThread[key] ?? [];
-      const index = list.findIndex((entry) => entry.id === action.itemId);
+      const index = list.findIndex(
+        (entry) =>
+          entry.id === action.itemId && (!action.turnId || action.turnId === entry.turnId),
+      );
       if (index < 0 || list[index].kind !== "tool") {
         return state;
       }
       const existing = list[index];
-      const updated: ConversationItem = {
-        ...existing,
-        output: mergeStreamingText(existing.output ?? "", action.delta),
-      } as ConversationItem;
+      const updated: ConversationItem =
+        existing.toolType === "fileChange"
+          ? {
+              ...existing,
+              fileOutput: mergeStreamingText(existing.fileOutput ?? "", action.delta).slice(
+                -20000,
+              ),
+            }
+          : { ...existing, output: mergeStreamingText(existing.output ?? "", action.delta) };
       const next = [...list];
       next[index] = updated;
       return {

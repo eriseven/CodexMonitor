@@ -7,6 +7,12 @@ export function buildItemForDisplay(
   shouldMarkProcessing: boolean,
 ) {
   const itemType = asString(item?.type ?? "");
+  if (itemType === "mcpToolCall" || itemType === "fileChange") {
+    if (!shouldMarkProcessing && (!item.status || item.status === "inProgress")) {
+      return { ...item, status: item.error ? "failed" : "completed" };
+    }
+    if (shouldMarkProcessing && !item.status) return { ...item, status: "inProgress" };
+  }
   if (itemType !== "contextCompaction" && itemType !== "webSearch") {
     return item;
   }

@@ -16,6 +16,16 @@ const LARGE_TOOL_TYPES = new Set(["fileChange", "commandExecution"]);
 export const DEFAULT_MAX_ITEMS_PER_THREAD = CHAT_SCROLLBACK_DEFAULT;
 export const TOOL_OUTPUT_RECENT_ITEMS = 40;
 
+export function isStaleToolStart(existing: ConversationItem, incoming: ConversationItem) {
+  return (
+    existing.kind === "tool" &&
+    incoming.kind === "tool" &&
+    existing.toolType === incoming.toolType &&
+    incoming.status === "inProgress" &&
+    ["completed", "failed", "declined", "interrupted"].includes(existing.status ?? "")
+  );
+}
+
 export function asString(value: unknown) {
   return typeof value === "string" ? value : value ? String(value) : "";
 }

@@ -7,6 +7,11 @@ import type {
 } from "../../../types";
 import { subscribeAppServerEvents } from "../../../services/events";
 import {
+  notificationThread,
+  parseRuntimeNotification,
+  type RuntimeNotification,
+  parseToolUpdate,
+  type ToolUpdate,
   getAppServerParams,
   getAppServerRawMethod,
   getAppServerRequestId,
@@ -55,6 +60,8 @@ type AppServerEventHandlers = {
     threadId: string,
     status: Record<string, unknown>,
   ) => void;
+  isDeleted?: (workspaceId: string, threadId: string) => boolean;
+  onThreadReset?: (workspaceId: string, threadId: string, deleted: boolean) => void;
   onThreadClosed?: (workspaceId: string, threadId: string) => void;
   onThreadArchived?: (workspaceId: string, threadId: string) => void;
   onThreadUnarchived?: (workspaceId: string, threadId: string) => void;
@@ -99,7 +106,15 @@ type AppServerEventHandlers = {
     itemId: string,
     stdin: string,
   ) => void;
-  onFileChangeOutputDelta?: (workspaceId: string, threadId: string, itemId: string, delta: string) => void;
+  onRuntimeNotification?: (workspaceId: string, event: RuntimeNotification) => void;
+  onToolUpdate?: (workspaceId: string, update: ToolUpdate) => void;
+  onFileChangeOutputDelta?: (
+    workspaceId: string,
+    threadId: string,
+    itemId: string,
+    delta: string,
+    turnId?: string,
+  ) => void;
   onTurnDiffUpdated?: (workspaceId: string, threadId: string, diff: string) => void;
   onThreadTokenUsageUpdated?: (
     workspaceId: string,
@@ -126,6 +141,11 @@ export const METHODS_ROUTED_IN_USE_APP_SERVER_EVENTS = [
   "codex/disconnected",
   "serverRequest/resolved",
   "error",
+  "warning",
+  "configWarning",
+  "deprecationNotice",
+  "model/rerouted",
+  "thread/settings/updated",
   "hook/completed",
   "hook/started",
   "item/agentMessage/delta",
@@ -133,6 +153,8 @@ export const METHODS_ROUTED_IN_USE_APP_SERVER_EVENTS = [
   "item/commandExecution/terminalInteraction",
   "item/completed",
   "item/fileChange/outputDelta",
+  "item/fileChange/patchUpdated",
+  "item/mcpToolCall/progress",
   "item/plan/delta",
   "item/reasoning/summaryPartAdded",
   "item/reasoning/summaryTextDelta",
@@ -142,6 +164,8 @@ export const METHODS_ROUTED_IN_USE_APP_SERVER_EVENTS = [
   "mcpServer/elicitation/request",
   "thread/archived",
   "thread/closed",
+  "thread/deleted",
+  "thread/reverted",
   "thread/name/updated",
   "thread/status/changed",
   "thread/started",
@@ -198,6 +222,13 @@ export function useAppServerEvents(handlers: AppServerEventHandlers) {
         return;
       }
       const params = getAppServerParams(payload);
+      const target =
+        params.threadId ??
+        params.thread_id ??
+        (params.thread as { id?: string } | undefined)?.id ??
+        (params.turn as { threadId?: string } | undefined)?.threadId;
+      if (typeof target === "string" && currentHandlers.isDeleted?.(workspace_id, target))
+        return;
 
       if (method === "codex/connected") {
         currentHandlers.onWorkspaceConnected?.(workspace_id);
@@ -206,6 +237,13 @@ export function useAppServerEvents(handlers: AppServerEventHandlers) {
 
       if (method === "codex/disconnected") {
         currentHandlers.onRequestsInvalidated?.(workspace_id || undefined);
+        return;
+      }
+      if (method === "thread/deleted" || method === "thread/reverted") {
+        const threadId = notificationThread(params);
+        if (workspace_id && threadId && getAppServerRequestId(payload) === null) {
+          currentHandlers.onThreadReset?.(workspace_id, threadId, method === "thread/deleted");
+        }
         return;
       }
       if (method === "serverRequest/resolved") {
@@ -292,6 +330,19 @@ export function useAppServerEvents(handlers: AppServerEventHandlers) {
             questions,
           },
         });
+        return;
+      }
+
+      if (
+        method === "warning" ||
+        method === "configWarning" ||
+        method === "deprecationNotice" ||
+        method === "model/rerouted" ||
+        method === "thread/settings/updated"
+      ) {
+        const event = parseRuntimeNotification(method, params);
+        if (!hasRequestId && workspace_id && event)
+          currentHandlers.onRuntimeNotification?.(workspace_id, event);
         return;
       }
 
@@ -516,6 +567,7 @@ export function useAppServerEvents(handlers: AppServerEventHandlers) {
         return;
       }
 
+      if ((method === "item/started" || method === "item/completed") && hasRequestId) return;
       if (method === "item/completed") {
         const threadId = String(params.threadId ?? params.thread_id ?? "");
         const item = params.item as Record<string, unknown> | undefined;
@@ -616,12 +668,28 @@ export function useAppServerEvents(handlers: AppServerEventHandlers) {
         return;
       }
 
+      if (
+        method === "item/mcpToolCall/progress" ||
+        method === "item/fileChange/patchUpdated"
+      ) {
+        const update = parseToolUpdate(method, params);
+        if (!hasRequestId && workspace_id && update)
+          currentHandlers.onToolUpdate?.(workspace_id, update);
+        return;
+      }
+
       if (method === "item/fileChange/outputDelta") {
         const threadId = String(params.threadId ?? params.thread_id ?? "");
         const itemId = String(params.itemId ?? params.item_id ?? "");
         const delta = String(params.delta ?? "");
         if (threadId && itemId && delta) {
-          currentHandlers.onFileChangeOutputDelta?.(workspace_id, threadId, itemId, delta);
+          currentHandlers.onFileChangeOutputDelta?.(
+            workspace_id,
+            threadId,
+            itemId,
+            delta,
+            readTurnId(params),
+          );
         }
         return;
       }

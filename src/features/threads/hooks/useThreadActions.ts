@@ -34,7 +34,7 @@ import {
   resolveWorkspaceIdForThreadPath,
 } from "@threads/utils/threadActionHelpers";
 import { useThreadHistory } from "./useThreadHistory";
-import { historyKey, historyResult } from "./threadHistory";
+import { historyKey, historyResult, threadDataKey } from "./threadHistory";
 import type { ThreadAction, ThreadState } from "./useThreadsReducer";
 
 const THREAD_LIST_TARGET_COUNT = 20;
@@ -44,6 +44,7 @@ const THREAD_LIST_MAX_PAGES_DEFAULT = 6;
 const THREAD_LIST_CURSOR_PAGE_START = "__codex_monitor_page_start__";
 
 type UseThreadActionsOptions = {
+  resetsRef?: MutableRefObject<ThreadState["threadResets"]>;
   dispatch: Dispatch<ThreadAction>;
   itemWorkspaceByThread: ThreadState["itemWorkspaceByThread"];
   historyByThread: ThreadState["historyByThread"];
@@ -73,6 +74,7 @@ type UseThreadActionsOptions = {
 };
 
 export function useThreadActions({
+  resetsRef,
   dispatch,
   itemWorkspaceByThread,
   historyByThread,
@@ -92,6 +94,18 @@ export function useThreadActions({
   onSubagentThreadDetected,
   onThreadCodexMetadataDetected,
 }: UseThreadActionsOptions) {
+  // An older list can carry a revoked preview, name and parent metadata.
+  // Keep the current workspace list intact until the next read in that case.
+  const listGuard = useCallback(() => {
+    const baseline = resetsRef?.current;
+    return (workspaceId: string, threadId: string) => {
+      const key = historyKey(workspaceId, threadId);
+      const reset = resetsRef?.current[key];
+      if (reset?.deleted) return "deleted";
+      return reset === baseline?.[key] ? "current" : "reverted";
+    };
+  }, [resetsRef]);
+
   const applyThreadMetadata = useCallback(
     (
       workspaceId: string,
@@ -104,18 +118,17 @@ export function useThreadActions({
         onThreadCodexMetadataDetected?.(workspaceId, threadId, codexMetadata);
       }
       const sourceParentId = getParentThreadIdFromThread(thread);
-      if (sourceParentId) {
+      if (
+        sourceParentId &&
+        !resetsRef?.current[historyKey(workspaceId, sourceParentId)]?.deleted
+      ) {
         updateThreadParent(sourceParentId, [threadId]);
         if (options?.notifySubagent) {
           onSubagentThreadDetected(workspaceId, threadId);
         }
       }
     },
-    [
-      onSubagentThreadDetected,
-      onThreadCodexMetadataDetected,
-      updateThreadParent,
-    ],
+    [resetsRef, onSubagentThreadDetected, onThreadCodexMetadataDetected, updateThreadParent],
   );
 
   const dispatchPreviewMessage = useCallback(
@@ -155,7 +168,7 @@ export function useThreadActions({
           timestamp: Date.now(),
           source: "server",
           label: "thread/start response",
-          payload: response,
+          payload: { workspaceId },
         });
         const threadId = extractThreadId(response);
         if (threadId) {
@@ -189,6 +202,7 @@ export function useThreadActions({
     invalidateHistory,
     cancelHistory,
   } = useThreadHistory({
+    resetsRef,
     dispatch,
     loadedThreadsRef,
     itemWorkspaceByThread,
@@ -225,7 +239,7 @@ export function useThreadActions({
           timestamp: Date.now(),
           source: "server",
           label: "thread/fork response",
-          payload: response,
+          payload: { workspaceId, threadId },
         });
         const forkedThreadId = extractThreadId(historyResult(response));
         if (!forkedThreadId) {
@@ -289,6 +303,7 @@ export function useThreadActions({
         maxPages?: number;
       },
     ) => {
+      const status = listGuard();
       const targets = workspaces.filter((workspace) => workspace.id);
       if (targets.length === 0) {
         return;
@@ -361,7 +376,7 @@ export function useThreadActions({
             timestamp: Date.now(),
             source: "server",
             label: "thread/list response",
-            payload: response,
+            payload: { workspaceId: requester.id, page: pagesFetched },
           });
           const result = (response.result ?? response) as Record<string, unknown>;
           const data = Array.isArray(result?.data)
@@ -378,7 +393,11 @@ export function useThreadActions({
               return;
             }
             const threadId = String(thread?.id ?? "");
-            if (threadId && shouldHideSubagentThreadFromSidebar(thread.source)) {
+            if (
+              threadId &&
+              status(workspaceId, threadId) === "current" &&
+              shouldHideSubagentThreadFromSidebar(thread.source)
+            ) {
               dispatch({ type: "hideThread", workspaceId, threadId });
               return;
             }
@@ -408,7 +427,12 @@ export function useThreadActions({
         const nextThreadActivity = { ...threadActivityRef.current };
         let didChangeAnyActivity = false;
         targets.forEach((workspace) => {
-          const matchingThreads = matchingThreadsByWorkspace[workspace.id] ?? [];
+          const rows = matchingThreadsByWorkspace[workspace.id] ?? [];
+          if (rows.some((thread) => status(workspace.id, String(thread.id)) === "reverted"))
+            return;
+          const matchingThreads = rows.filter(
+            (thread) => status(workspace.id, String(thread.id)) === "current",
+          );
           const activityByThread = nextThreadActivity[workspace.id] ?? {};
           const threadListState = buildWorkspaceThreadListState({
             workspaceId: workspace.id,
@@ -450,7 +474,11 @@ export function useThreadActions({
             cursor: resumeCursorByWorkspace[workspace.id] ?? cursor,
           });
           threadListState.previewUpdates.forEach(({ threadId, text, timestamp }) => {
-            dispatchPreviewMessage(threadId, text, timestamp);
+            dispatchPreviewMessage(
+              threadDataKey(itemWorkspaceByThread, workspace.id, threadId),
+              text,
+              timestamp,
+            );
           });
         });
         if (didChangeAnyActivity) {
@@ -478,6 +506,8 @@ export function useThreadActions({
       }
     },
     [
+      listGuard,
+      itemWorkspaceByThread,
       applyThreadMetadata,
       buildThreadSummary,
       dispatchPreviewMessage,
@@ -509,6 +539,7 @@ export function useThreadActions({
   const loadOlderThreadsForWorkspace = useCallback(
     async (workspace: WorkspaceInfo) => {
       const requestedSortKey = threadSortKey;
+      const status = listGuard();
       const cursorValue = threadListCursorByWorkspace[workspace.id] ?? null;
       if (!cursorValue) {
         return;
@@ -560,7 +591,7 @@ export function useThreadActions({
             timestamp: Date.now(),
             source: "server",
             label: "thread/list older response",
-            payload: response,
+            payload: { workspaceId: workspace.id, page: pagesFetched },
           });
           const result = (response.result ?? response) as Record<string, unknown>;
           const data = Array.isArray(result?.data)
@@ -568,24 +599,26 @@ export function useThreadActions({
             : [];
           const next = getThreadListNextCursor(result);
           matchingThreads.push(
-            ...data.filter(
-              (thread) => {
-                const workspaceId = resolveWorkspaceIdForThreadPath(
-                  String(thread?.cwd ?? ""),
-                  workspacePathLookup,
-                  allowedWorkspaceIds,
-                );
-                if (workspaceId !== workspace.id) {
-                  return false;
-                }
-                const threadId = String(thread?.id ?? "");
-                if (threadId && shouldHideSubagentThreadFromSidebar(thread.source)) {
-                  dispatch({ type: "hideThread", workspaceId, threadId });
-                  return false;
-                }
-                return true;
-              },
-            ),
+            ...data.filter((thread) => {
+              const workspaceId = resolveWorkspaceIdForThreadPath(
+                String(thread?.cwd ?? ""),
+                workspacePathLookup,
+                allowedWorkspaceIds,
+              );
+              if (workspaceId !== workspace.id) {
+                return false;
+              }
+              const threadId = String(thread?.id ?? "");
+              if (
+                threadId &&
+                status(workspaceId, threadId) === "current" &&
+                shouldHideSubagentThreadFromSidebar(thread.source)
+              ) {
+                dispatch({ type: "hideThread", workspaceId, threadId });
+                return false;
+              }
+              return true;
+            }),
           );
           cursor = next;
           if (matchingThreads.length === 0 && pagesFetched >= maxPagesWithoutMatch) {
@@ -596,9 +629,12 @@ export function useThreadActions({
           }
         } while (cursor && matchingThreads.length < THREAD_LIST_TARGET_COUNT);
 
+        const validThreads = matchingThreads.filter(
+          (thread) => status(workspace.id, String(thread.id)) === "current",
+        );
         const existingIds = new Set(existing.map((thread) => thread.id));
         const additions: ThreadSummary[] = [];
-        matchingThreads.forEach((thread) => {
+        validThreads.forEach((thread) => {
           const id = String(thread?.id ?? "");
           if (!id || existingIds.has(id)) {
             return;
@@ -629,7 +665,7 @@ export function useThreadActions({
           workspaceId: workspace.id,
           cursor,
         });
-        matchingThreads.forEach((thread) => {
+        validThreads.forEach((thread) => {
           const threadId = String(thread?.id ?? "");
           const preview = asString(thread?.preview ?? "").trim();
           if (!threadId || !preview) {
@@ -637,7 +673,7 @@ export function useThreadActions({
           }
           dispatch({
             type: "setLastAgentMessage",
-            threadId,
+            threadId: threadDataKey(itemWorkspaceByThread, workspace.id, threadId),
             text: preview,
             timestamp: getThreadTimestamp(thread),
           });
@@ -659,6 +695,8 @@ export function useThreadActions({
       }
     },
     [
+      listGuard,
+      itemWorkspaceByThread,
       applyThreadMetadata,
       buildThreadSummary,
       dispatch,

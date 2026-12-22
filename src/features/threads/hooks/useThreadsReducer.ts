@@ -1,3 +1,5 @@
+import { historyKey } from "./threadHistory";
+import type { ToolUpdate } from "@utils/appServerEvents";
 import {
   reduceHistory,
   trackHistoryChanges,
@@ -12,6 +14,8 @@ import type {
   RequestUserInputRequest,
   ThreadListSortKey,
   ThreadSummary,
+  ThreadRuntime,
+  ThreadResets,
   ThreadTokenUsage,
   TurnPlan,
 } from "@/types";
@@ -33,6 +37,8 @@ type ThreadActivityStatus = {
 export type ThreadState = {
   activeThreadIdByWorkspace: Record<string, string | null>;
   itemWorkspaceByThread: Record<string, string>;
+  threadResets: ThreadResets;
+  runtimeByThread: Record<string, ThreadRuntime>;
   historyByThread: Record<string, ThreadHistory>;
   itemsByThread: Record<string, ConversationItem[]>;
   maxItemsPerThread: number | null;
@@ -58,6 +64,17 @@ export type ThreadState = {
 
 export type ThreadAction =
   | HistoryAction
+  | { type: "resetThread"; threadId: string; workspaceId: string; resets: ThreadResets }
+  | { type: "clearRuntime"; workspaceId?: string; threadId?: string }
+  | {
+      type: "runtimeSettings";
+      threadId: string;
+      workspaceId: string;
+      settings: NonNullable<ThreadRuntime["settings"]>;
+    }
+  | { type: "threadNotice"; threadId: string; workspaceId: string; notice: string }
+  | ({ type: "toolUpdate"; workspaceId: string } & ToolUpdate)
+  | { type: "finishTools"; workspaceId: string; threadId: string; turnId?: string }
   | { type: "setActiveThreadId"; workspaceId: string; threadId: string | null }
   | { type: "setMaxItemsPerThread"; maxItemsPerThread: number | null }
   | { type: "ensureThread"; workspaceId: string; threadId: string }
@@ -111,6 +128,7 @@ export type ThreadAction =
     }
   | {
       type: "upsertItem";
+      toolStartedAt?: number;
       workspaceId: string;
       threadId: string;
       item: ConversationItem;
@@ -146,6 +164,7 @@ export type ThreadAction =
     }
   | {
       type: "appendToolOutput";
+      turnId?: string;
       workspaceId?: string;
       threadId: string;
       itemId: string;
@@ -214,6 +233,8 @@ const emptyItems: Record<string, ConversationItem[]> = {};
 export const initialState: ThreadState = {
   activeThreadIdByWorkspace: {},
   itemWorkspaceByThread: {},
+  threadResets: {},
+  runtimeByThread: {},
   historyByThread: {},
   itemsByThread: emptyItems,
   maxItemsPerThread: CHAT_SCROLLBACK_DEFAULT,
@@ -248,6 +269,14 @@ const threadSliceReducers: ThreadSliceReducer[] = [
 ];
 
 export function threadReducer(state: ThreadState, action: ThreadAction): ThreadState {
+  if (
+    "workspaceId" in action &&
+    action.workspaceId &&
+    "threadId" in action &&
+    action.threadId &&
+    state.threadResets[historyKey(action.workspaceId, action.threadId)]?.deleted
+  )
+    return state;
   if (
     (action.type === "historyStart" ||
       action.type === "ensureThread" ||

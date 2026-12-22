@@ -15,6 +15,7 @@ import type {
   DictationTranscript,
   FollowUpMessageBehavior,
   QueuedMessage,
+  RecoveredMessage,
   ServiceTier,
   ThreadTokenUsage,
 } from "../../../types";
@@ -82,6 +83,7 @@ type ComposerProps = {
   files: string[];
   contextUsage?: ThreadTokenUsage | null;
   queuedMessages?: QueuedMessage[];
+  recoveredMessages?: RecoveredMessage[];
   queuePausedReason?: string | null;
   onEditQueued?: (item: QueuedMessage) => void;
   onDeleteQueued?: (id: string) => void;
@@ -191,6 +193,7 @@ export const Composer = memo(function Composer({
   files,
   contextUsage = null,
   queuedMessages = [],
+  recoveredMessages,
   queuePausedReason = null,
   onEditQueued,
   onDeleteQueued,
@@ -578,6 +581,7 @@ export const Composer = memo(function Composer({
     <footer className={`composer${disabled ? " is-disabled" : ""}`}>
       <ComposerQueue
         queuedMessages={queuedMessages}
+        recoveredMessages={recoveredMessages}
         pausedReason={queuePausedReason}
         onEditQueued={onEditQueued}
         onDeleteQueued={onDeleteQueued}

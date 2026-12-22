@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AppMention,
   ComposerSendIntent,
   FollowUpMessageBehavior,
   QueuedMessage,
+  RecoveredMessage,
+  ThreadResets,
   SendMessageResult,
   WorkspaceInfo,
 } from "@/types";
@@ -14,6 +16,7 @@ type UseQueuedSendOptions = {
   isProcessing: boolean;
   isReviewing: boolean;
   queueFlushPaused?: boolean;
+  threadResets?: ThreadResets;
   steerEnabled: boolean;
   followUpMessageBehavior: FollowUpMessageBehavior;
   appsEnabled: boolean;
@@ -49,6 +52,7 @@ type UseQueuedSendOptions = {
 type UseQueuedSendResult = {
   queuedByThread: Record<string, QueuedMessage[]>;
   activeQueue: QueuedMessage[];
+  recoveredQueue: RecoveredMessage[];
   handleSend: (
     text: string,
     images?: string[],
@@ -111,6 +115,7 @@ export function useQueuedSend({
   isProcessing,
   isReviewing,
   queueFlushPaused = false,
+  threadResets,
   steerEnabled,
   followUpMessageBehavior,
   appsEnabled,
@@ -139,9 +144,26 @@ export function useQueuedSend({
     Record<string, boolean>
   >({});
 
+  // A reset switches generations synchronously, before the idle effect runs.
+  // Stale callbacks (including a failed steer) still target their original queue.
+  const latestResets = useRef(threadResets);
+  latestResets.current = threadResets;
+  const workspaceId = activeWorkspace?.id;
+  const queueKey = useCallback(
+    (threadId: string) => {
+      const generation =
+        threadResets?.[JSON.stringify([workspaceId, threadId])]?.generation ?? 0;
+      return JSON.stringify([workspaceId, threadId, generation]);
+    },
+    [threadResets, workspaceId],
+  );
+  const activeKey = activeThreadId ? queueKey(activeThreadId) : null;
+  // A null generation is never eligible to flush, even before the reset renders.
+  const recoveryKey = JSON.stringify([workspaceId, activeThreadId, null]);
+
   const activeQueue = useMemo(
-    () => (activeThreadId ? queuedByThread[activeThreadId] ?? [] : []),
-    [activeThreadId, queuedByThread],
+    () => (activeKey ? (queuedByThread[activeKey] ?? []) : []),
+    [activeKey, queuedByThread],
   );
 
   const enqueueMessage = useCallback((threadId: string, item: QueuedMessage) => {
@@ -151,17 +173,12 @@ export function useQueuedSend({
     }));
   }, []);
 
-  const removeQueuedMessage = useCallback(
-    (threadId: string, messageId: string) => {
-      setQueuedByThread((prev) => ({
-        ...prev,
-        [threadId]: (prev[threadId] ?? []).filter(
-          (entry) => entry.id !== messageId,
-        ),
-      }));
-    },
-    [],
-  );
+  const removeByKey = useCallback((threadId: string, messageId: string) => {
+    setQueuedByThread((prev) => ({
+      ...prev,
+      [threadId]: (prev[threadId] ?? []).filter((entry) => entry.id !== messageId),
+    }));
+  }, []);
 
   const prependQueuedMessage = useCallback((threadId: string, item: QueuedMessage) => {
     setQueuedByThread((prev) => ({
@@ -169,6 +186,30 @@ export function useQueuedSend({
       [threadId]: [item, ...(prev[threadId] ?? [])],
     }));
   }, []);
+
+  const removeQueuedMessage = useCallback(
+    (threadId: string, messageId: string) => {
+      removeByKey(queueKey(threadId), messageId);
+    },
+    [queueKey, removeByKey],
+  );
+
+  const recoveredQueue = useMemo(() => {
+    const recovered: RecoveredMessage[] = [];
+    for (const [key, items] of Object.entries(queuedByThread)) {
+      const [owner, threadId] = JSON.parse(key);
+      if (owner !== workspaceId || key === queueKey(threadId)) continue;
+      for (const item of items) {
+        recovered.push({
+          id: item.id,
+          threadId,
+          text: item.text || "Unsent attachment",
+          dismiss: () => removeByKey(key, item.id),
+        });
+      }
+    }
+    return recovered;
+  }, [queueKey, queuedByThread, removeByKey, workspaceId]);
 
   const createQueuedItem = useCallback(
     (text: string, images: string[], appMentions: AppMention[]): QueuedMessage => ({
@@ -265,12 +306,12 @@ export function useQueuedSend({
       if (!trimmed && nextImages.length === 0) {
         return;
       }
-      if (activeThreadId && isReviewing) {
+      if (activeKey && isReviewing) {
         return;
       }
-      if (isProcessing && activeThreadId && effectiveIntent === "queue") {
+      if (isProcessing && activeKey && effectiveIntent === "queue") {
         const item = createQueuedItem(trimmed, nextImages, nextMentions);
-        enqueueMessage(activeThreadId, item);
+        enqueueMessage(activeKey, item);
         clearActiveImages();
         return;
       }
@@ -288,19 +329,18 @@ export function useQueuedSend({
             sendIntent: effectiveIntent,
           })
           : await sendUserMessage(trimmed, nextImages, undefined, {
-          sendIntent: effectiveIntent,
-          });
-      if (
-        sendResult.status === "steer_failed" &&
-        activeThreadId &&
-        isProcessing
-      ) {
-        enqueueMessage(activeThreadId, createQueuedItem(trimmed, nextImages, nextMentions));
+              sendIntent: effectiveIntent,
+            });
+      if (activeKey && sendResult.invalidated) {
+        enqueueMessage(recoveryKey, createQueuedItem(trimmed, nextImages, nextMentions));
+      } else if (sendResult.status === "steer_failed" && activeKey && isProcessing) {
+        enqueueMessage(activeKey, createQueuedItem(trimmed, nextImages, nextMentions));
       }
       clearActiveImages();
     },
     [
-      activeThreadId,
+      activeKey,
+      recoveryKey,
       appsEnabled,
       activeWorkspace,
       clearActiveImages,
@@ -330,73 +370,59 @@ export function useQueuedSend({
       if (!trimmed && nextImages.length === 0) {
         return;
       }
-      if (activeThreadId && isReviewing) {
+      if (activeKey && isReviewing) {
         return;
       }
-      if (!activeThreadId) {
+      if (!activeKey) {
         return;
       }
       const item = createQueuedItem(trimmed, nextImages, nextMentions);
-      enqueueMessage(activeThreadId, item);
+      enqueueMessage(activeKey, item);
       clearActiveImages();
     },
-    [
-      activeThreadId,
-      appsEnabled,
-      clearActiveImages,
-      createQueuedItem,
-      enqueueMessage,
-      isReviewing,
-    ],
+    [activeKey, appsEnabled, clearActiveImages, createQueuedItem, enqueueMessage, isReviewing],
   );
 
   useEffect(() => {
-    if (!activeThreadId) {
+    if (!activeKey) {
       return;
     }
-    const inFlight = inFlightByThread[activeThreadId];
+    const inFlight = inFlightByThread[activeKey];
     if (!inFlight) {
       return;
     }
     if (isProcessing || isReviewing) {
-      if (!hasStartedByThread[activeThreadId]) {
+      if (!hasStartedByThread[activeKey]) {
         setHasStartedByThread((prev) => ({
           ...prev,
-          [activeThreadId]: true,
+          [activeKey]: true,
         }));
       }
       return;
     }
-    if (hasStartedByThread[activeThreadId]) {
-      setInFlightByThread((prev) => ({ ...prev, [activeThreadId]: null }));
-      setHasStartedByThread((prev) => ({ ...prev, [activeThreadId]: false }));
+    if (hasStartedByThread[activeKey]) {
+      setInFlightByThread((prev) => ({ ...prev, [activeKey]: null }));
+      setHasStartedByThread((prev) => ({ ...prev, [activeKey]: false }));
     }
-  }, [
-    activeThreadId,
-    hasStartedByThread,
-    inFlightByThread,
-    isProcessing,
-    isReviewing,
-  ]);
+  }, [activeKey, hasStartedByThread, inFlightByThread, isProcessing, isReviewing]);
 
   useEffect(() => {
-    if (!activeThreadId || isProcessing || isReviewing || queueFlushPaused) {
+    if (!activeKey || isProcessing || isReviewing || queueFlushPaused) {
       return;
     }
-    if (inFlightByThread[activeThreadId]) {
+    if (inFlightByThread[activeKey]) {
       return;
     }
-    const queue = queuedByThread[activeThreadId] ?? [];
+    const queue = queuedByThread[activeKey] ?? [];
     if (queue.length === 0) {
       return;
     }
-    const threadId = activeThreadId;
     const nextItem = queue[0];
-    setInFlightByThread((prev) => ({ ...prev, [threadId]: nextItem }));
-    setHasStartedByThread((prev) => ({ ...prev, [threadId]: false }));
+    setInFlightByThread((prev) => ({ ...prev, [activeKey]: nextItem }));
+    setHasStartedByThread((prev) => ({ ...prev, [activeKey]: false }));
     setQueuedByThread((prev) => ({
       ...prev,
-      [threadId]: (prev[threadId] ?? []).slice(1),
+      [activeKey]: (prev[activeKey] ?? []).slice(1),
     }));
     (async () => {
       try {
@@ -406,20 +432,27 @@ export function useQueuedSend({
           await runSlashCommand(command, trimmed);
         } else {
           const queuedMentions = nextItem.appMentions ?? [];
-          if (queuedMentions.length > 0) {
-            await sendUserMessage(nextItem.text, nextItem.images ?? [], queuedMentions);
-          } else {
-            await sendUserMessage(nextItem.text, nextItem.images ?? []);
+          const result =
+            queuedMentions.length > 0
+              ? await sendUserMessage(nextItem.text, nextItem.images ?? [], queuedMentions)
+              : await sendUserMessage(nextItem.text, nextItem.images ?? []);
+          if (result?.status === "blocked") {
+            const [owner, id, generation] = JSON.parse(activeKey);
+            const reset = latestResets.current?.[JSON.stringify([owner, id])];
+            if (result.invalidated || (reset && reset.generation !== generation)) {
+              prependQueuedMessage(recoveryKey, nextItem);
+            }
           }
         }
       } catch {
-        setInFlightByThread((prev) => ({ ...prev, [threadId]: null }));
-        setHasStartedByThread((prev) => ({ ...prev, [threadId]: false }));
-        prependQueuedMessage(threadId, nextItem);
+        setInFlightByThread((prev) => ({ ...prev, [activeKey]: null }));
+        setHasStartedByThread((prev) => ({ ...prev, [activeKey]: false }));
+        prependQueuedMessage(activeKey, nextItem);
       }
     })();
   }, [
-    activeThreadId,
+    activeKey,
+    recoveryKey,
     appsEnabled,
     inFlightByThread,
     isProcessing,
@@ -434,6 +467,7 @@ export function useQueuedSend({
   return {
     queuedByThread,
     activeQueue,
+    recoveredQueue,
     handleSend,
     queueMessage,
     removeQueuedMessage,

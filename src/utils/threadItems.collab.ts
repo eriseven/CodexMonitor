@@ -390,12 +390,16 @@ export function enrichConversationItemsWithThreads(
     });
   });
 
-  if (metadataByThreadId.size === 0) {
-    return items;
-  }
+  const visible = new Map(threads.map((thread) => [thread.id, thread]));
 
   let didChange = false;
   const nextItems = items.map((item) => {
+    if (item.kind === "tool" && item.agentThreadId) {
+      const agent = visible.get(item.agentThreadId);
+      if (!agent) return item;
+      didChange = true;
+      return { ...item, visibleAgentName: agent.subagentNickname || agent.name || agent.id };
+    }
     if (item.kind !== "tool" || item.toolType !== "collabToolCall") {
       return item;
     }

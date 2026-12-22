@@ -150,6 +150,7 @@ export function useThreadLinking({
       item: Record<string, unknown>,
     ) => {
       const itemType = asString(item?.type ?? "");
+      if (itemType === "subAgentActivity") return;
       const isCollabType =
         itemType === "collabToolCall" || itemType === "collabAgentToolCall";
       if (!isCollabType && !hasCollabLinkHints(item)) {

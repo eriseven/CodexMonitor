@@ -8,7 +8,7 @@ import type {
   RateLimitSnapshot,
   TurnPlan,
 } from "@/types";
-import { getAppServerRawMethod } from "@utils/appServerEvents";
+import { getAppServerRawMethod, type ToolUpdate } from "@utils/appServerEvents";
 import { useThreadApprovalEvents } from "./useThreadApprovalEvents";
 import { useThreadHookEvents } from "./useThreadHookEvents";
 import { useThreadItemEvents } from "./useThreadItemEvents";
@@ -18,6 +18,7 @@ import type { ThreadAction } from "./useThreadsReducer";
 import type { ServerRequests } from "./serverRequests";
 
 type ThreadEventHandlersOptions = {
+  dataKey: (workspaceId: string, threadId: string) => string;
   requests: ServerRequests;
   activeThreadId: string | null;
   dispatch: Dispatch<ThreadAction>;
@@ -60,6 +61,7 @@ type ThreadEventHandlersOptions = {
 };
 
 export function useThreadEventHandlers({
+  dataKey,
   requests,
   activeThreadId,
   dispatch,
@@ -145,6 +147,7 @@ export function useThreadEventHandlers({
     onTerminalInteraction,
     onFileChangeOutputDelta,
   } = useThreadItemEvents({
+    dataKey,
     activeThreadId,
     dispatch,
     getCustomName,
@@ -159,6 +162,7 @@ export function useThreadEventHandlers({
   });
 
   const {
+    forgetTurn,
     onThreadStarted,
     onThreadNameUpdated,
     onThreadArchived,
@@ -173,6 +177,7 @@ export function useThreadEventHandlers({
     onAccountRateLimitsUpdated,
     onTurnError,
   } = useThreadTurnEvents({
+    dataKey,
     dispatch,
     planByThreadRef,
     getCurrentRateLimits,
@@ -208,9 +213,20 @@ export function useThreadEventHandlers({
         timestamp: Date.now(),
         source: inferredSource,
         label: method || "event",
-        // Keep input payloads, private URLs and verification challenges out of debug history.
-        payload: method === "mcpServer/elicitation/request" || method === "item/tool/requestUserInput"
-          ? { workspace_id: event.workspace_id } : event,
+        // Items, nested turns and settings may contain prompts, credentials or media.
+        payload:
+          method.startsWith("item/") ||
+          method.startsWith("turn/") ||
+          method.startsWith("thread/") ||
+          method.startsWith("rawResponse") ||
+          method === "codex/parseError" ||
+          method === "model/rerouted" ||
+          method === "mcpServer/elicitation/request" ||
+          method === "warning" ||
+          method === "configWarning" ||
+          method === "deprecationNotice"
+            ? { workspace_id: event.workspace_id }
+            : event,
       });
     },
     [onDebug],
@@ -218,6 +234,8 @@ export function useThreadEventHandlers({
 
   const handlers = useMemo(
     () => ({
+      onToolUpdate: (workspaceId: string, update: ToolUpdate) =>
+        dispatch({ type: "toolUpdate", workspaceId, ...update }),
       onServerRequestResolved: requests.resolve,
       onRequestsInvalidated: requests.clear,
       onWorkspaceConnected,
@@ -238,6 +256,7 @@ export function useThreadEventHandlers({
       onCommandOutputDelta,
       onTerminalInteraction,
       onFileChangeOutputDelta,
+      forgetTurn,
       onThreadStarted,
       onThreadNameUpdated,
       onThreadArchived,
@@ -254,6 +273,7 @@ export function useThreadEventHandlers({
     }),
     [
       requests,
+      dispatch,
       onWorkspaceConnected,
       onApprovalRequest,
       onRequestUserInput,
@@ -272,6 +292,7 @@ export function useThreadEventHandlers({
       onCommandOutputDelta,
       onTerminalInteraction,
       onFileChangeOutputDelta,
+      forgetTurn,
       onThreadStarted,
       onThreadNameUpdated,
       onThreadArchived,

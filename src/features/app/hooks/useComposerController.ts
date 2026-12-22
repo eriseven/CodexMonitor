@@ -4,6 +4,7 @@ import type {
   ComposerSendIntent,
   FollowUpMessageBehavior,
   QueuedMessage,
+  ThreadResets,
   SendMessageResult,
   WorkspaceInfo,
 } from "../../../types";
@@ -18,6 +19,7 @@ export function useComposerController({
   isProcessing,
   isReviewing,
   queueFlushPaused = false,
+  threadResets,
   steerEnabled,
   followUpMessageBehavior,
   appsEnabled,
@@ -41,6 +43,7 @@ export function useComposerController({
   isProcessing: boolean;
   isReviewing: boolean;
   queueFlushPaused?: boolean;
+  threadResets?: ThreadResets;
   steerEnabled: boolean;
   followUpMessageBehavior: FollowUpMessageBehavior;
   appsEnabled: boolean;
@@ -90,6 +93,7 @@ export function useComposerController({
 
   const {
     activeQueue,
+    recoveredQueue,
     handleSend,
     queueMessage,
     removeQueuedMessage,
@@ -99,6 +103,7 @@ export function useComposerController({
     isProcessing,
     isReviewing,
     queueFlushPaused,
+    threadResets,
     steerEnabled,
     followUpMessageBehavior,
     appsEnabled,
@@ -118,23 +123,23 @@ export function useComposerController({
     clearActiveImages,
   });
 
+  const draftKey = activeThreadId ? JSON.stringify([activeWorkspaceId, activeThreadId]) : null;
   const activeDraft = useMemo(
-    () =>
-      activeThreadId ? composerDraftsByThread[activeThreadId] ?? "" : "",
-    [activeThreadId, composerDraftsByThread],
+    () => (draftKey ? (composerDraftsByThread[draftKey] ?? "") : ""),
+    [draftKey, composerDraftsByThread],
   );
 
   const handleDraftChange = useCallback(
     (next: string) => {
-      if (!activeThreadId) {
+      if (!draftKey) {
         return;
       }
       setComposerDraftsByThread((prev) => ({
         ...prev,
-        [activeThreadId]: next,
+        [draftKey]: next,
       }));
     },
-    [activeThreadId],
+    [draftKey],
   );
 
   const handleSendPrompt = useCallback(
@@ -169,17 +174,36 @@ export function useComposerController({
     [activeThreadId, removeQueuedMessage],
   );
 
-  const clearDraftForThread = useCallback((threadId: string) => {
-    setComposerDraftsByThread((prev) => {
-      if (!(threadId in prev)) {
-        return prev;
-      }
-      const { [threadId]: _, ...rest } = prev;
-      return rest;
-    });
-  }, []);
+  const clearDraftForThread = useCallback(
+    (id: string) => {
+      const threadId = JSON.stringify([activeWorkspaceId, id]);
+      setComposerDraftsByThread((prev) => {
+        if (!(threadId in prev)) {
+          return prev;
+        }
+        const { [threadId]: _, ...rest } = prev;
+        return rest;
+      });
+    },
+    [activeWorkspaceId],
+  );
+
+  const recoveredMessages = [...recoveredQueue];
+  for (const [scope, text] of Object.entries(composerDraftsByThread)) {
+    if (!text || !threadResets?.[scope]?.deleted) continue;
+    const [owner, threadId] = JSON.parse(scope);
+    if (owner === activeWorkspaceId) {
+      recoveredMessages.push({
+        id: scope,
+        threadId,
+        text,
+        dismiss: () => clearDraftForThread(threadId),
+      });
+    }
+  }
 
   return {
+    recoveredMessages,
     activeImages,
     attachImages,
     pickImages,

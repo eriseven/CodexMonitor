@@ -50,6 +50,8 @@ Primary outgoing request layer:
 - `account/rateLimits/updated`
 - `account/updated`
 - `app/list/updated`
+- `configWarning`
+- `deprecationNotice`
 - `error`
 - `hook/completed`
 - `hook/started`
@@ -58,16 +60,22 @@ Primary outgoing request layer:
 - `item/commandExecution/terminalInteraction`
 - `item/completed`
 - `item/fileChange/outputDelta`
+- `item/fileChange/patchUpdated`
+- `item/mcpToolCall/progress`
 - `item/plan/delta`
 - `item/reasoning/summaryPartAdded`
 - `item/reasoning/summaryTextDelta`
 - `item/reasoning/textDelta`
 - `item/started`
+- `model/rerouted`
 - `serverRequest/resolved`
 - `skills/changed`
 - `thread/archived`
 - `thread/closed`
+- `thread/deleted`
 - `thread/name/updated`
+- `thread/reverted`
+- `thread/settings/updated`
 - `thread/started`
 - `thread/status/changed`
 - `thread/tokenUsage/updated`
@@ -76,6 +84,7 @@ Primary outgoing request layer:
 - `turn/diff/updated`
 - `turn/plan/updated`
 - `turn/started`
+- `warning`
 
 ## Additional Stream Methods
 
@@ -83,6 +92,54 @@ Primary outgoing request layer:
 - `codex/connected` identifies a connected workspace.
 - `codex/disconnected` clears pending requests on process exit. A lost remote connection clears requests across the connection.
 - `codex/event/skills_update_available` is the legacy workspace-scoped skill refresh signal.
+
+## Thread items and live updates
+
+The 0.179.0 export contains 90 server notifications (39 handled), 199 client
+requests (25 used) and 10 server requests (5 handled). The four additional
+stream methods above are outside those unions.
+
+`item/started` and `item/completed` carry `threadId`, `turnId` and `item`.
+`threadItems.conversion.ts` calls the same activity converter for live events,
+`thread/items/list` entries and full legacy turns. Tool rows keep their turn
+and item IDs within the workspace and thread. The message view uses plain
+text for summaries and keeps these rows out of user message handling.
+
+| ThreadItem | Display and limits |
+| --- | --- |
+| `subAgentActivity` | `kind` identifies started, interacted, interrupted or completed activity. The row uses `agentPath` or `agentThreadId`. Only agents in the visible workspace list have links. Activity creates no parent links or hydration requests. The separate collaboration tool remains supported. |
+| `dynamicToolCall` | `namespace`, `tool`, `status` and `success` identify the call and outcome. From `contentItems` the row shows up to 240 characters of the first text part and counts images and audio. Arguments and media URLs are omitted. `item/tool/call` execution is unsupported. |
+| `imageGeneration` | `status`, usage-limit failure or a generic failure, and a host-save hint for `savedPath`. A `result` can preview inline PNG data with at most 2 MiB of encoded input and dimensions up to 4096 × 4096. Invalid, unsupported or oversized images and `fileId` references show placeholders. No paths are opened or URLs fetched. |
+| `hookPrompt` | Only the number of `fragments` is shown. No prompt text, resend, title generation or user input. |
+| `sleep` | A nonnegative safe integer `durationMs` is shown in milliseconds. Otherwise the row says “Waiting”. No timer or turn transition. |
+| `functionCallOutput` | `name` and optional `namespace` with a text label or a part count for `output`. Counts file references and encrypted parts without exposing output, files, media or ciphertext. |
+
+### Notification ownership
+
+`appServerEvents.ts` validates notifications before `useAppServerEvents.ts`
+dispatches them. The following methods take no request ID and send no reply.
+The desktop and TCP daemon use the same app-server workspace mapping and
+`app-server-event` payload. Hidden background events are suppressed. Debug
+history omits item, turn and thread event bodies and raw warning details.
+
+| Notification | Consumer and behavior |
+| --- | --- |
+| `item/mcpToolCall/progress` | `threadItemsSlice.ts` matches workspace, `threadId`, `turnId` and `itemId`. A running MCP row shows only the latest `message` up to 500 characters. Terminal rows ignore progress. |
+| `item/fileChange/patchUpdated` | The same identity targets a running file change. Each `changes` snapshot replaces paths, kinds and diffs, including empty lists. File output deltas and the turn diff are separate. The final item takes precedence. |
+| `warning` | A `threadId` targets that thread's notices. A null or absent target shows the concise `message` as a global toast. |
+| `configWarning` | A connection-level toast shows only `summary`. The config path, range and details are omitted. |
+| `deprecationNotice` | A connection-level toast shows only `summary`. Shared deliveries use a 64-entry, ten-second duplicate filter. |
+| `model/rerouted` | A thread notice identifies `turnId`, `fromModel`, `toModel` and the reason. An unknown reason uses a generic explanation. The next model selection stays unchanged. |
+| `thread/settings/updated` | Experimental in the tagged source. Only `threadSettings.model` and `effort` appear in the session view. Missing effort is unknown and null means default. Updates never write composer preferences, permissions or TOML. |
+| `thread/reverted` | `useThreads.ts` invalidates the target `threadId`, its cursors and requests. The visible thread reloads the latest page and keeps live changes during the read. Inactive threads refresh when opened. Initial failures use the history retry control. |
+| `thread/deleted` | The target `threadId` loses its summary, pin, history, preview and runtime state. The active selection clears. Visible children remain. The connection and client reject late events, and list and page responses cannot reinsert the deleted thread. |
+
+Thread notices keep the last eight distinct messages per workspace and
+thread. Disconnect clears the corresponding runtime snapshots. Both external
+history changes clear matching approval and input requests and isolate older
+queue generations. Unsent queued text and deleted drafts are available for
+manual copying in that workspace's composer until dismissed or the window
+closes. Neither change issues an archive, revert, delete or automatic reply.
 
 ## Interaction and request lifecycle
 
@@ -123,23 +180,23 @@ CodexMonitor status:
 
 | Group | Methods |
 | --- | --- |
-| Other | `configWarning`, `deprecationNotice`, `guardianWarning`, `warning` |
+| Other | `guardianWarning` |
 | account | `account/gatewayOAuth/changed` |
 | autoApprovalReview | `autoApprovalReview/strictReviewRequired` |
 | command | `command/exec/outputDelta` |
 | externalAgentConfig | `externalAgentConfig/import/completed`, `externalAgentConfig/import/progress` |
 | fs | `fs/changed` |
 | fuzzyFileSearch | `fuzzyFileSearch/sessionCompleted`, `fuzzyFileSearch/sessionUpdated` |
-| item | `item/autoApprovalReview/completed`, `item/autoApprovalReview/started`, `item/fileChange/patchUpdated`, `item/mcpToolCall/progress` |
+| item | `item/autoApprovalReview/completed`, `item/autoApprovalReview/started` |
 | mcpServer | `mcpServer/event/stream/notification`, `mcpServer/oauthLogin/completed`, `mcpServer/startupStatus/updated` |
-| model | `model/rerouted`, `model/safetyBuffering/updated`, `model/verification` |
+| model | `model/safetyBuffering/updated`, `model/verification` |
 | modelProvider | `modelProvider/authRecoveryCompleted`, `modelProvider/authRecoveryStarted` |
 | process | `process/exited`, `process/outputDelta` |
 | project | `project/changed` |
 | rawResponse | `rawResponse/completed` |
 | rawResponseItem | `rawResponseItem/completed` |
 | remoteControl | `remoteControl/status/changed` |
-| thread | `thread/attachment/updated`, `thread/compacted`, `thread/deleted`, `thread/environment/connected`, `thread/environment/disconnected`, `thread/goal/cleared`, `thread/goal/updated`, `thread/prediction/updated`, `thread/project/updated`, `thread/queue/changed`, `thread/readState/changed`, `thread/realtime/closed`, `thread/realtime/error`, `thread/realtime/item/completed`, `thread/realtime/item/started`, `thread/realtime/item/transcript/delta`, `thread/realtime/itemAdded`, `thread/realtime/outputAudio/delta`, `thread/realtime/sdp`, `thread/realtime/started`, `thread/realtime/transcript/delta`, `thread/realtime/transcript/done`, `thread/reverted`, `thread/sample/textDelta`, `thread/search/partial`, `thread/section/changed`, `thread/settings/updated` |
+| thread | `thread/attachment/updated`, `thread/compacted`, `thread/environment/connected`, `thread/environment/disconnected`, `thread/goal/cleared`, `thread/goal/updated`, `thread/prediction/updated`, `thread/project/updated`, `thread/queue/changed`, `thread/readState/changed`, `thread/realtime/closed`, `thread/realtime/error`, `thread/realtime/item/completed`, `thread/realtime/item/started`, `thread/realtime/item/transcript/delta`, `thread/realtime/itemAdded`, `thread/realtime/outputAudio/delta`, `thread/realtime/sdp`, `thread/realtime/started`, `thread/realtime/transcript/delta`, `thread/realtime/transcript/done`, `thread/sample/textDelta`, `thread/search/partial`, `thread/section/changed` |
 | turn | `turn/moderationMetadata` |
 | windows | `windows/worldWritableWarning` |
 | windowsSandbox | `windowsSandbox/setupCompleted` |

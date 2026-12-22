@@ -199,3 +199,47 @@ pub(super) fn spawn_rpc_response_task(
         }
     });
 }
+
+#[test]
+fn thread_notifications_preserve_desktop_event_payload() {
+    let (tx, mut rx) = broadcast::channel(2);
+    let sink = DaemonEventSink { tx };
+    for (method, params) in [
+        ("thread/deleted", json!({"threadId":"t"})),
+        ("thread/reverted", json!({"threadId":"t"})),
+        ("warning", json!({"threadId":null,"message":"hello"})),
+        ("configWarning", json!({"summary":"config","details":null})),
+        ("deprecationNotice", json!({"summary":"old","details":null})),
+        (
+            "thread/settings/updated",
+            json!({"threadId":"t","threadSettings":{"model":"test","effort":null}}),
+        ),
+        (
+            "model/rerouted",
+            json!({"threadId":"t","turnId":"v","fromModel":"a","toModel":"b","reason":"highRiskCyberActivity"}),
+        ),
+        (
+            "item/mcpToolCall/progress",
+            json!({"threadId":"t","turnId":"v","itemId":"i","message":"busy"}),
+        ),
+        (
+            "item/fileChange/patchUpdated",
+            json!({"threadId":"t","turnId":"v","itemId":"i","changes":[]}),
+        ),
+    ] {
+        let event = AppServerEvent {
+            workspace_id: "second".into(),
+            message: json!({"method":method, "params":params}),
+        };
+        let desktop = serde_json::to_value(&event).unwrap();
+        sink.emit_app_server_event(event);
+        let wire = build_event_notification(rx.try_recv().unwrap()).unwrap();
+        let decoded: Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(
+            decoded,
+            json!({"method":"app-server-event","params":desktop})
+        );
+        assert_eq!(decoded["params"]["workspace_id"], "second");
+        assert_eq!(decoded["params"]["message"]["params"], params);
+    }
+}

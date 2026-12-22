@@ -6,6 +6,7 @@ import type {
   ModelOption,
   RequestUserInputRequest,
   ServiceTier,
+  ThreadResets,
   ThreadSummary,
   WorkspaceInfo,
 } from "@/types";
@@ -36,6 +37,7 @@ type UseMainAppComposerWorkspaceStateArgs = {
     threadsByWorkspace: Record<string, ThreadSummary[]>;
   };
   thread: {
+    threadResets?: ThreadResets;
     activeThreadId: string | null;
     activeItems: ConversationItem[];
     activeTurnIdByThread: Record<string, string | null | undefined>;
@@ -224,6 +226,7 @@ export function useMainAppComposerWorkspaceState({
         : null;
 
   const composerState = useComposerController({
+    threadResets: thread.threadResets,
     activeThreadId,
     activeTurnId,
     activeWorkspaceId,

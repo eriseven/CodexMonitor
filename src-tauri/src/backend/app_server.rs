@@ -382,6 +382,26 @@ fn thread_started_is_memory_consolidation(value: &Value) -> bool {
         .is_some_and(|kind| kind == "memory_consolidation")
 }
 
+fn deletion_target(value: &Value) -> Option<&str> {
+    if value.get("id").is_some() || value.get("method")?.as_str()? != "thread/deleted" {
+        return None;
+    }
+    value
+        .get("params")?
+        .get("threadId")?
+        .as_str()
+        .filter(|id| !id.trim().is_empty())
+}
+
+fn take_deleted_owner(
+    owners: &mut HashMap<String, String>,
+    deleted: &mut HashSet<String>,
+    id: &str,
+) -> Option<String> {
+    deleted.insert(id.to_string());
+    owners.remove(id)
+}
+
 fn should_suppress_hidden_thread_event(
     method_name: Option<&str>,
     has_result_or_error: bool,
@@ -801,6 +821,9 @@ pub(crate) async fn spawn_workspace_session<E: EventSink>(
     let event_sink_clone = event_sink.clone();
     tokio::spawn(async move {
         let mut lines = BufReader::new(stdout).lines();
+        // A deleted thread must never fall back to the process owner's workspace.
+        // Keep the barrier local to this app-server connection.
+        let mut deleted = HashSet::<String>::new();
         while let Ok(Some(line)) = lines.next_line().await {
             if line.trim().is_empty() {
                 continue;
@@ -827,6 +850,12 @@ pub(crate) async fn spawn_workspace_session<E: EventSink>(
 
             // Check if this event is for a background thread
             let thread_id = extract_thread_id(&value);
+            if has_method
+                && !has_result_or_error
+                && thread_id.as_ref().is_some_and(|id| deleted.contains(id))
+            {
+                continue;
+            }
             let mut request_workspace: Option<String> = None;
             let mut request_method: Option<String> = None;
             if let Some(id) = maybe_id {
@@ -843,9 +872,11 @@ pub(crate) async fn spawn_workspace_session<E: EventSink>(
                 if !related_thread_ids.is_empty() {
                     let mut thread_workspace = session_clone.thread_workspace.lock().await;
                     for tid in related_thread_ids {
-                        thread_workspace.insert(tid, workspace_id.clone());
+                        if !deleted.contains(&tid) {
+                            thread_workspace.insert(tid, workspace_id.clone());
+                        }
                     }
-                } else if let Some(ref tid) = thread_id {
+                } else if let Some(tid) = thread_id.as_ref().filter(|id| !deleted.contains(*id)) {
                     session_clone
                         .thread_workspace
                         .lock()
@@ -860,6 +891,9 @@ pub(crate) async fn spawn_workspace_session<E: EventSink>(
                     let mut hidden_thread_ids = Vec::new();
                     let mut thread_workspace = session_clone.thread_workspace.lock().await;
                     for entry in thread_entries {
+                        if deleted.contains(&entry.thread_id) {
+                            continue;
+                        }
                         if entry.is_memory_consolidation {
                             thread_workspace.remove(&entry.thread_id);
                             hidden_thread_ids.push(entry.thread_id);
@@ -883,7 +917,10 @@ pub(crate) async fn spawn_workspace_session<E: EventSink>(
                 }
             }
 
-            let mapped_thread_workspace = if let Some(ref tid) = thread_id {
+            let mapped_thread_workspace = if let Some(tid) = deletion_target(&value) {
+                let mut owners = session_clone.thread_workspace.lock().await;
+                take_deleted_owner(&mut owners, &mut deleted, tid)
+            } else if let Some(ref tid) = thread_id {
                 session_clone
                     .thread_workspace
                     .lock()
@@ -942,6 +979,9 @@ pub(crate) async fn spawn_workspace_session<E: EventSink>(
                 if !related_thread_ids.is_empty() {
                     let mut thread_workspace = session_clone.thread_workspace.lock().await;
                     for related_id in related_thread_ids {
+                        if deleted.contains(&related_id) {
+                            continue;
+                        }
                         thread_workspace
                             .entry(related_id)
                             .or_insert_with(|| routed_workspace_id.clone());
@@ -1121,6 +1161,54 @@ mod tests {
     };
     use std::collections::HashMap;
     use serde_json::json;
+
+    #[test]
+    fn deletion_routes_once_to_the_mapped_workspace_and_forgets_it() {
+        let mut owners = HashMap::from([("t".to_string(), "second".to_string())]);
+        let mut deleted = std::collections::HashSet::new();
+        let event = json!({"method":"thread/deleted", "params":{"threadId":"t"}});
+        let request = json!({"method":"thread/deleted", "id":0, "params":{"threadId":"t"}});
+        assert_eq!(super::deletion_target(&request), None);
+        let target = super::deletion_target(&event).unwrap();
+        let owner = super::take_deleted_owner(&mut owners, &mut deleted, target);
+        assert_eq!(owner.as_deref(), Some("second"));
+        assert!(owners.is_empty());
+        assert!(deleted.contains("t"));
+        assert!(super::should_suppress_hidden_thread_event(
+            Some("thread/deleted"),
+            false
+        ));
+    }
+
+    #[test]
+    fn scoped_notifications_use_thread_owner_and_global_notices_emit_once() {
+        for method in ["warning", "configWarning", "deprecationNotice"] {
+            assert!(!super::should_broadcast_global_workspace_notification(
+                Some(method),
+                None,
+                None
+            ));
+        }
+        let owners = HashMap::from([("t", "second"), ("other", "first")]);
+        for method in [
+            "warning",
+            "model/rerouted",
+            "thread/settings/updated",
+            "item/fileChange/patchUpdated",
+            "item/mcpToolCall/progress",
+            "thread/reverted",
+        ] {
+            let message = json!({"method": method, "params": {"threadId": "t"}});
+            let id = extract_thread_id(&message).unwrap();
+            assert_eq!(owners[id.as_str()], "second");
+            assert!(should_suppress_hidden_thread_event(Some(method), false));
+            assert!(!super::should_broadcast_global_workspace_notification(
+                Some(method),
+                Some(&id),
+                None
+            ));
+        }
+    }
 
     #[test]
     fn global_skills_invalidation_reaches_shared_workspaces() {

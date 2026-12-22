@@ -559,3 +559,82 @@ describe("useQueuedSend", () => {
   });
 
 });
+
+it.each([true, false])(
+  "keeps invalidated text recoverable without flushing or switching targets (deleted=%s)",
+  async (deleted) => {
+    const options = makeOptions({ isProcessing: true });
+    const { result, rerender } = renderHook((props) => useQueuedSend(props), {
+      initialProps: options,
+    });
+    await act(async () => result.current.queueMessage("unfinished"));
+    rerender({
+      ...options,
+      isProcessing: false,
+      activeWorkspace: { ...workspace, id: "other" },
+    });
+    expect(result.current.activeQueue).toEqual([]);
+    expect(options.sendUserMessage).not.toHaveBeenCalled();
+    const threadResets = {
+      [JSON.stringify([workspace.id, "thread-1"])]: { generation: 1, deleted },
+    };
+    rerender({
+      ...options,
+      threadResets,
+      isProcessing: false,
+      activeThreadId: deleted ? null : "thread-1",
+    });
+    expect(result.current.activeQueue).toEqual([]);
+    expect(result.current.recoveredQueue.map((row) => row.text)).toEqual(["unfinished"]);
+    rerender({ ...options, threadResets, isProcessing: false, activeThreadId: "thread-2" });
+    expect(options.sendUserMessage).not.toHaveBeenCalled();
+    expect(options.sendUserMessageToThread).not.toHaveBeenCalled();
+    expect(options.startThreadForWorkspace).not.toHaveBeenCalled();
+  },
+);
+
+it("recovers a queued send blocked in preflight by a reset", async () => {
+  let resolve!: (result: { status: "blocked" }) => void;
+  const pending = new Promise<{ status: "blocked" }>((done) => {
+    resolve = done;
+  });
+  const options = makeOptions({ sendUserMessage: vi.fn(() => pending) });
+  const { result, rerender } = renderHook((props) => useQueuedSend(props), {
+    initialProps: options,
+  });
+  await act(async () => result.current.queueMessage("interrupted"));
+  expect(options.sendUserMessage).toHaveBeenCalledTimes(1);
+  const threadResets = {
+    [JSON.stringify([workspace.id, "thread-1"])]: { generation: 1, deleted: false },
+  };
+  rerender({ ...options, threadResets });
+  await act(async () => resolve({ status: "blocked" }));
+  expect(result.current.recoveredQueue.map((row) => row.text)).toEqual(["interrupted"]);
+  expect(options.sendUserMessage).toHaveBeenCalledTimes(1);
+});
+
+it.each(["default", "steer"] as const)(
+  "retains a rejected %s after reset for manual copying only",
+  async (intent) => {
+    const send = vi.fn().mockResolvedValue({ status: "blocked", invalidated: true });
+    const options = makeOptions({
+      isProcessing: intent === "steer",
+      steerEnabled: true,
+      sendUserMessage: send,
+    });
+    const { result, rerender } = renderHook((props) => useQueuedSend(props), {
+      initialProps: options,
+    });
+    await act(async () => result.current.handleSend("recover me", [], [], intent));
+    rerender({
+      ...options,
+      isProcessing: false,
+      threadResets: {
+        [JSON.stringify([workspace.id, "thread-1"])]: { generation: 1, deleted: false },
+      },
+    });
+    expect(result.current.recoveredQueue.map((row) => row.text)).toEqual(["recover me"]);
+    expect(result.current.activeQueue).toEqual([]);
+    expect(send).toHaveBeenCalledTimes(1);
+  },
+);
