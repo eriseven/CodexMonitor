@@ -441,7 +441,7 @@ export const MessageRow = memo(function MessageRow({
   }, [getSelectedMessageText, item, onQuote]);
 
   return (
-    <div className={`message ${item.role}`}>
+    <div data-history-id={item.id} className={`message ${item.role}`}>
       <div
         ref={bubbleRef}
         className={`bubble message-bubble${isTableOnlyAssistantMessage ? " message-bubble-table-only" : ""}`}
@@ -521,7 +521,7 @@ export const ReasoningRow = memo(function ReasoningRow({
   const { summaryTitle, bodyText, hasBody } = parsed;
   const reasoningTone: StatusTone = hasBody ? "completed" : "processing";
   return (
-    <div className="tool-inline reasoning-inline">
+    <div data-history-id={item.id} className="tool-inline reasoning-inline">
       <button
         type="button"
         className="tool-inline-bar-toggle"
@@ -571,7 +571,7 @@ export const ReviewRow = memo(function ReviewRow({
 }: ReviewRowProps) {
   const title = item.state === "started" ? "Review started" : "Review completed";
   return (
-    <div className="item-card review">
+    <div data-history-id={item.id} className="item-card review">
       <div className="review-header">
         <span className="review-title">{title}</span>
         <span
@@ -597,7 +597,7 @@ export const ReviewRow = memo(function ReviewRow({
 
 export const DiffRow = memo(function DiffRow({ item }: DiffRowProps) {
   return (
-    <div className="item-card diff">
+    <div data-history-id={item.id} className="item-card diff">
       <div className="diff-header">
         <span className="diff-title">{item.title}</span>
         {item.status && <span className="item-status">{item.status}</span>}
@@ -625,7 +625,10 @@ export const UserInputRow = memo(function UserInputRow({
   const extraQuestions = Math.max(0, item.questions.length - 1);
 
   return (
-    <div className={`tool-inline user-input-inline ${isExpanded ? "tool-inline-expanded" : ""}`}>
+    <div
+      data-history-id={item.id}
+      className={`tool-inline user-input-inline ${isExpanded ? "tool-inline-expanded" : ""}`}
+    >
       <button
         type="button"
         className="tool-inline-bar-toggle"
@@ -782,7 +785,10 @@ export const ToolRow = memo(function ToolRow({
   );
 
   return (
-    <div className={`tool-inline tool-inline-row ${isExpanded ? "tool-inline-expanded" : ""}`}>
+    <div
+      data-history-id={item.id}
+      className={`tool-inline tool-inline-row ${isExpanded ? "tool-inline-expanded" : ""}`}
+    >
       <button
         type="button"
         className="tool-inline-bar-toggle"
@@ -902,7 +908,7 @@ export const ToolRow = memo(function ToolRow({
 export const ExploreRow = memo(function ExploreRow({ item }: ExploreRowProps) {
   const title = item.status === "exploring" ? "Exploring" : "Explored";
   return (
-    <div className="tool-inline explore-inline">
+    <div data-history-id={item.id} className="tool-inline explore-inline">
       <div className="tool-inline-bar-toggle" aria-hidden />
       <div className="tool-inline-content">
         <div className="explore-inline-header">

@@ -99,7 +99,7 @@ export type CollabAgentStatus = CollabAgentRef & {
   status: string;
 };
 
-export type ConversationItem =
+export type ConversationItem = { turnId?: string } & (
   | {
       id: string;
       kind: "message";
@@ -142,7 +142,8 @@ export type ConversationItem =
       collabReceiver?: CollabAgentRef;
       collabReceivers?: CollabAgentRef[];
       collabStatuses?: CollabAgentStatus[];
-    };
+    }
+);
 
 export type ThreadSummary = {
   id: string;

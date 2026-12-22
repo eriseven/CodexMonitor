@@ -15,7 +15,13 @@ import {
 } from "../../../utils/appServerEvents";
 import type { SupportedAppServerMethod } from "../../../utils/appServerEvents";
 
+function readTurnId(params: Record<string, unknown>) {
+  const turnId = params.turnId ?? params.turn_id;
+  return typeof turnId === "string" && turnId ? turnId : undefined;
+}
+
 type AgentDelta = {
+  turnId?: string;
   workspaceId: string;
   threadId: string;
   itemId: string;
@@ -23,6 +29,7 @@ type AgentDelta = {
 };
 
 type AgentCompleted = {
+  turnId?: string;
   workspaceId: string;
   threadId: string;
   itemId: string;
@@ -294,6 +301,7 @@ export function useAppServerEvents(handlers: AppServerEventHandlers) {
         const delta = String(params.delta ?? "");
         if (threadId && itemId && delta) {
           currentHandlers.onAgentMessageDelta?.({
+            turnId: readTurnId(params),
             workspaceId: workspace_id,
             threadId,
             itemId,
@@ -512,13 +520,19 @@ export function useAppServerEvents(handlers: AppServerEventHandlers) {
         const threadId = String(params.threadId ?? params.thread_id ?? "");
         const item = params.item as Record<string, unknown> | undefined;
         if (threadId && item) {
-          currentHandlers.onItemCompleted?.(workspace_id, threadId, item);
+          const turnId = readTurnId(params);
+          currentHandlers.onItemCompleted?.(
+            workspace_id,
+            threadId,
+            turnId ? { ...item, turnId } : item,
+          );
         }
         if (threadId && item?.type === "agentMessage") {
           const itemId = String(item.id ?? "");
           const text = String(item.text ?? "");
           if (itemId) {
             currentHandlers.onAgentMessageCompleted?.({
+              turnId: readTurnId(params),
               workspaceId: workspace_id,
               threadId,
               itemId,
@@ -533,7 +547,12 @@ export function useAppServerEvents(handlers: AppServerEventHandlers) {
         const threadId = String(params.threadId ?? params.thread_id ?? "");
         const item = params.item as Record<string, unknown> | undefined;
         if (threadId && item) {
-          currentHandlers.onItemStarted?.(workspace_id, threadId, item);
+          const turnId = readTurnId(params);
+          currentHandlers.onItemStarted?.(
+            workspace_id,
+            threadId,
+            turnId ? { ...item, turnId } : item,
+          );
         }
         return;
       }

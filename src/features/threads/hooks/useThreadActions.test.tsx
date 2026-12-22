@@ -5,6 +5,8 @@ import type { ConversationItem, WorkspaceInfo } from "@/types";
 import {
   archiveThread,
   forkThread,
+  listThreadTurns,
+  listThreadItems,
   listThreads,
   listWorkspaces,
   resumeThread,
@@ -15,27 +17,35 @@ import {
   getThreadCreatedTimestamp,
   getThreadTimestamp,
   isReviewingFromThread,
-  mergeThreadItems,
   previewThreadName,
 } from "@utils/threadItems";
 import { saveThreadActivity } from "@threads/utils/threadStorage";
+import { historyKey } from "./threadHistory";
+import {
+  initialState,
+  threadReducer,
+  type ThreadAction,
+  type ThreadState,
+} from "./useThreadsReducer";
 import { useThreadActions } from "./useThreadActions";
 
 vi.mock("@services/tauri", () => ({
   startThread: vi.fn(),
   forkThread: vi.fn(),
   resumeThread: vi.fn(),
+  listThreadTurns: vi.fn(),
+  listThreadItems: vi.fn(),
   listThreads: vi.fn(),
   listWorkspaces: vi.fn(),
   archiveThread: vi.fn(),
 }));
 
-vi.mock("@utils/threadItems", () => ({
+vi.mock("@utils/threadItems", async (original) => ({
+  ...(await original<typeof import("@utils/threadItems")>()),
   buildItemsFromThread: vi.fn(),
   getThreadCreatedTimestamp: vi.fn(),
   getThreadTimestamp: vi.fn(),
   isReviewingFromThread: vi.fn(),
-  mergeThreadItems: vi.fn(),
   previewThreadName: vi.fn(),
 }));
 
@@ -61,16 +71,25 @@ describe("useThreadActions", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(listThreadTurns).mockResolvedValue({ result: { data: [], nextCursor: null } });
+    vi.mocked(listThreadItems).mockResolvedValue({ result: { data: [], nextCursor: null } });
+    vi.mocked(buildItemsFromThread).mockReturnValue([]);
     vi.mocked(listWorkspaces).mockResolvedValue([]);
     vi.mocked(getThreadCreatedTimestamp).mockReturnValue(0);
   });
+
+  function reduced(dispatch: ReturnType<typeof vi.fn>, initial: ThreadState = initialState) {
+    return dispatch.mock.calls.reduce<ThreadState>(
+      (state, [action]) => threadReducer(state, action as ThreadAction),
+      initial,
+    );
+  }
 
   function renderActions(
     overrides?: Partial<Parameters<typeof useThreadActions>[0]>,
   ) {
     const dispatch = vi.fn();
     const loadedThreadsRef = { current: {} as Record<string, boolean> };
-    const replaceOnResumeRef = { current: {} as Record<string, boolean> };
     const threadActivityRef = {
       current: {} as Record<string, Record<string, number>>,
     };
@@ -80,7 +99,8 @@ describe("useThreadActions", () => {
 
     const args: Parameters<typeof useThreadActions>[0] = {
       dispatch,
-      itemsByThread: {},
+      itemWorkspaceByThread: {},
+      historyByThread: {},
       threadsByWorkspace: {},
       activeThreadIdByWorkspace: {},
       activeTurnIdByThread: {},
@@ -91,7 +111,6 @@ describe("useThreadActions", () => {
       getCustomName: () => undefined,
       threadActivityRef,
       loadedThreadsRef,
-      replaceOnResumeRef,
       applyCollabThreadLinksFromThread,
       updateThreadParent,
       onSubagentThreadDetected,
@@ -104,7 +123,6 @@ describe("useThreadActions", () => {
       args,
       dispatch,
       loadedThreadsRef: args.loadedThreadsRef,
-      replaceOnResumeRef: args.replaceOnResumeRef,
       threadActivityRef: args.threadActivityRef,
       applyCollabThreadLinksFromThread: args.applyCollabThreadLinksFromThread,
       updateThreadParent: args.updateThreadParent,
@@ -137,7 +155,7 @@ describe("useThreadActions", () => {
       workspaceId: "ws-1",
       threadId: "thread-1",
     });
-    expect(loadedThreadsRef.current["thread-1"]).toBe(true);
+    expect(loadedThreadsRef.current[historyKey("ws-1", "thread-1")]).toBe(true);
   });
 
   it("forks a thread and activates the fork", async () => {
@@ -164,7 +182,7 @@ describe("useThreadActions", () => {
       workspaceId: "ws-1",
       threadId: "thread-fork-1",
     });
-    expect(loadedThreadsRef.current["thread-fork-1"]).toBe(true);
+    expect(loadedThreadsRef.current[historyKey("ws-1", "thread-fork-1")]).toBe(true);
   });
 
   it("forks a thread without activating when requested", async () => {
@@ -215,7 +233,7 @@ describe("useThreadActions", () => {
   });
 
   it("skips resume when already loaded", async () => {
-    const loadedThreadsRef = { current: { "thread-1": true } };
+    const loadedThreadsRef = { current: { [historyKey("ws-1", "thread-1")]: true } };
     const { result } = renderActions({ loadedThreadsRef });
 
     let threadId: string | null = null;
@@ -229,7 +247,7 @@ describe("useThreadActions", () => {
 
   it("skips resume while processing unless forced", async () => {
     const options = {
-      loadedThreadsRef: { current: { "thread-1": true } },
+      loadedThreadsRef: { current: { [historyKey("ws-1", "thread-1")]: true } },
       threadStatusById: {
         "thread-1": {
           isProcessing: true,
@@ -278,7 +296,6 @@ describe("useThreadActions", () => {
     vi.mocked(isReviewingFromThread).mockReturnValue(true);
     vi.mocked(previewThreadName).mockReturnValue("Preview Name");
     vi.mocked(getThreadTimestamp).mockReturnValue(999);
-    vi.mocked(mergeThreadItems).mockReturnValue([assistantItem]);
 
     const { result, dispatch, applyCollabThreadLinksFromThread } = renderActions();
 
@@ -297,25 +314,11 @@ describe("useThreadActions", () => {
       workspaceId: "ws-1",
       threadId: "thread-2",
     });
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "setThreadItems",
-      threadId: "thread-2",
-      items: [assistantItem],
-    });
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "markReviewing",
-      threadId: "thread-2",
-      isReviewing: true,
-    });
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "setThreadName",
-      workspaceId: "ws-1",
-      threadId: "thread-2",
-      name: "Preview Name",
-    });
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "setLastAgentMessage",
-      threadId: "thread-2",
+    const state = reduced(dispatch);
+    expect(state.itemsByThread["thread-2"]).toEqual([assistantItem]);
+    expect(state.threadStatusById["thread-2"].isReviewing).toBe(true);
+    expect(state.threadsByWorkspace["ws-1"][0].name).toBe("Preview Name");
+    expect(state.lastAgentMessageByThread["thread-2"]).toEqual({
       text: "Hello!",
       timestamp: 999,
     });
@@ -357,43 +360,46 @@ describe("useThreadActions", () => {
       role: "assistant",
       text: "Local snapshot",
     };
+    vi.mocked(listThreadTurns).mockResolvedValueOnce({
+      result: { data: [{ id: "turn-stale", status: "inProgress", items: [] }].reverse() },
+    });
     vi.mocked(resumeThread).mockResolvedValue({
       result: {
         thread: {
           id: "thread-1",
           preview: "Stale remote preview",
           updated_at: 1000,
-          turns: [{ id: "turn-stale", status: "inProgress", items: [] }],
+          turns: [],
         },
       },
     });
     vi.mocked(buildItemsFromThread).mockReturnValue([]);
     vi.mocked(isReviewingFromThread).mockReturnValue(true);
 
-    const { result, dispatch } = renderActions({
-      itemsByThread: { "thread-1": [localItem] },
-    });
-
+    const { result, dispatch } = renderActions();
     await act(async () => {
-      await result.current.resumeThreadForWorkspace("ws-1", "thread-1", true);
-    });
-
-    expect(dispatch).not.toHaveBeenCalledWith(
-      expect.objectContaining({
+      const load = result.current.resumeThreadForWorkspace("ws-1", "thread-1", true);
+      dispatch({ type: "ensureThread", workspaceId: "ws-1", threadId: "thread-1" });
+      dispatch({
         type: "markProcessing",
         threadId: "thread-1",
-      }),
-    );
-    expect(dispatch).not.toHaveBeenCalledWith({
-      type: "setActiveTurnId",
-      threadId: "thread-1",
-      turnId: "turn-stale",
+        isProcessing: false,
+        timestamp: 99,
+      });
+      dispatch({ type: "setActiveTurnId", threadId: "thread-1", turnId: null });
+      dispatch({ type: "markReviewing", threadId: "thread-1", isReviewing: false });
+      await load;
     });
-    expect(dispatch).not.toHaveBeenCalledWith({
-      type: "markReviewing",
-      threadId: "thread-1",
-      isReviewing: true,
+    const state = reduced(dispatch, {
+      ...initialState,
+      itemsByThread: { "thread-1": [localItem] },
     });
+    expect(state.itemsByThread["thread-1"]).toEqual([localItem]);
+    expect(state.threadStatusById["thread-1"]).toMatchObject({
+      isProcessing: false,
+      isReviewing: false,
+    });
+    expect(state.activeTurnIdByThread["thread-1"]).toBeNull();
   });
 
   it("clears processing state from resume when latest turns are completed", async () => {
@@ -403,16 +409,21 @@ describe("useThreadActions", () => {
       role: "assistant",
       text: "Local snapshot",
     };
+    vi.mocked(listThreadTurns).mockResolvedValueOnce({
+      result: {
+        data: [
+          { id: "turn-1", status: "completed", items: [] },
+          { id: "turn-2", status: "completed", items: [] },
+        ].reverse(),
+      },
+    });
     vi.mocked(resumeThread).mockResolvedValue({
       result: {
         thread: {
           id: "thread-1",
           preview: "Done thread",
           updated_at: 1000,
-          turns: [
-            { id: "turn-1", status: "completed", items: [] },
-            { id: "turn-2", status: "completed", items: [] },
-          ],
+          turns: [],
         },
       },
     });
@@ -420,7 +431,6 @@ describe("useThreadActions", () => {
     vi.mocked(isReviewingFromThread).mockReturnValue(false);
 
     const { result, dispatch } = renderActions({
-      itemsByThread: { "thread-1": [localItem] },
       threadStatusById: {
         "thread-1": {
           isProcessing: true,
@@ -433,30 +443,35 @@ describe("useThreadActions", () => {
     });
 
     await act(async () => {
-      await result.current.resumeThreadForWorkspace("ws-1", "thread-1", true, true);
+      await result.current.resumeThreadForWorkspace("ws-1", "thread-1", true);
     });
 
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "markProcessing",
-      threadId: "thread-1",
-      isProcessing: false,
-      timestamp: expect.any(Number),
+    const state = reduced(dispatch, {
+      ...initialState,
+      itemsByThread: { "thread-1": [localItem] },
     });
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "setActiveTurnId",
-      threadId: "thread-1",
-      turnId: null,
-    });
+    expect(state.threadStatusById["thread-1"].isProcessing).toBe(false);
+    expect(state.activeTurnIdByThread["thread-1"]).toBe(null);
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "historyPage",
+        threadId: "thread-1",
+        plan: expect.objectContaining({ processingTimestamp: expect.any(Number) }),
+      }),
+    );
   });
 
   it("keeps local processing state when resume turn status is ambiguous", async () => {
+    vi.mocked(listThreadTurns).mockResolvedValueOnce({
+      result: { data: [{ id: "turn-remote", status: "unknown_state", items: [] }].reverse() },
+    });
     vi.mocked(resumeThread).mockResolvedValue({
       result: {
         thread: {
           id: "thread-1",
           preview: "Still running",
           updated_at: 1000,
-          turns: [{ id: "turn-remote", status: "unknown_state", items: [] }],
+          turns: [],
         },
       },
     });
@@ -479,24 +494,26 @@ describe("useThreadActions", () => {
     });
 
     await act(async () => {
-      await result.current.resumeThreadForWorkspace("ws-1", "thread-1", true, true);
+      await result.current.resumeThreadForWorkspace("ws-1", "thread-1", true);
     });
 
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "markProcessing",
-      threadId: "thread-1",
-      isProcessing: true,
-      timestamp: expect.any(Number),
-    });
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "setActiveTurnId",
-      threadId: "thread-1",
-      turnId: "turn-local",
-    });
+    const state = reduced(dispatch);
+    expect(state.threadStatusById["thread-1"].isProcessing).toBe(true);
+    expect(state.activeTurnIdByThread["thread-1"]).toBe("turn-local");
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "historyPage",
+        threadId: "thread-1",
+        plan: expect.objectContaining({ processingTimestamp: expect.any(Number) }),
+      }),
+    );
   });
 
   it("uses latest local processing state while resume is in flight", async () => {
     let resolveResume: ((value: Record<string, unknown>) => void) | null = null;
+    vi.mocked(listThreadTurns).mockResolvedValueOnce({
+      result: { data: [{ id: "turn-remote", status: "unknown_state", items: [] }].reverse() },
+    });
     vi.mocked(resumeThread).mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -516,7 +533,6 @@ describe("useThreadActions", () => {
       resumePromise = result.current.resumeThreadForWorkspace(
         "ws-1",
         "thread-1",
-        true,
         true,
       );
     });
@@ -540,37 +556,41 @@ describe("useThreadActions", () => {
         result: {
           thread: {
             id: "thread-1",
-            turns: [{ id: "turn-remote", status: "unknown_state", items: [] }],
+            turns: [],
           },
         },
       });
       await resumePromise;
     });
 
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "markProcessing",
-      threadId: "thread-1",
-      isProcessing: true,
-      timestamp: expect.any(Number),
-    });
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "setActiveTurnId",
-      threadId: "thread-1",
-      turnId: "turn-local",
-    });
+    const state = reduced(dispatch);
+    expect(state.threadStatusById["thread-1"].isProcessing).toBe(true);
+    expect(state.activeTurnIdByThread["thread-1"]).toBe("turn-local");
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "historyPage",
+        threadId: "thread-1",
+        plan: expect.objectContaining({ processingTimestamp: expect.any(Number) }),
+      }),
+    );
   });
 
   it("hydrates processing state from in-progress turns on resume", async () => {
+    vi.mocked(listThreadTurns).mockResolvedValueOnce({
+      result: {
+        data: [
+          { id: "turn-1", status: "completed", items: [] },
+          { id: "turn-2", status: "inProgress", items: [] },
+        ].reverse(),
+      },
+    });
     vi.mocked(resumeThread).mockResolvedValue({
       result: {
         thread: {
           id: "thread-3",
           preview: "Working thread",
           updated_at: 1000,
-          turns: [
-            { id: "turn-1", status: "completed", items: [] },
-            { id: "turn-2", status: "inProgress", items: [] },
-          ],
+          turns: [],
         },
       },
     });
@@ -583,34 +603,34 @@ describe("useThreadActions", () => {
       await result.current.resumeThreadForWorkspace("ws-1", "thread-3", true);
     });
 
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "markProcessing",
-      threadId: "thread-3",
-      isProcessing: true,
-      timestamp: expect.any(Number),
-    });
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "setActiveTurnId",
-      threadId: "thread-3",
-      turnId: "turn-2",
-    });
+    const state = reduced(dispatch);
+    expect(state.threadStatusById["thread-3"].isProcessing).toBe(true);
+    expect(state.activeTurnIdByThread["thread-3"]).toBe("turn-2");
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "historyPage",
+        threadId: "thread-3",
+        plan: expect.objectContaining({ processingTimestamp: expect.any(Number) }),
+      }),
+    );
   });
 
   it("hydrates processing timestamp from resumed active turn start time", async () => {
-    vi.mocked(resumeThread).mockResolvedValue({
-      result: {
-        thread: {
-          id: "thread-3",
-          preview: "Working thread",
-          updated_at: 1000,
-          turns: [
+    vi.mocked(listThreadTurns).mockResolvedValueOnce({ result: { data: [
             {
               id: "turn-2",
               status: "inProgress",
               started_at: 1_700_000_000_000,
               items: [],
             },
-          ],
+          ].reverse() } });
+    vi.mocked(resumeThread).mockResolvedValue({
+      result: {
+        thread: {
+          id: "thread-3",
+          preview: "Working thread",
+          updated_at: 1000,
+          turns: [],
         },
       },
     });
@@ -623,12 +643,16 @@ describe("useThreadActions", () => {
       await result.current.resumeThreadForWorkspace("ws-1", "thread-3", true);
     });
 
-    expect(dispatch).toHaveBeenCalledWith({
-      type: "markProcessing",
-      threadId: "thread-3",
-      isProcessing: true,
-      timestamp: 1_700_000_000_000,
-    });
+    const state = reduced(dispatch);
+    expect(state.threadStatusById["thread-3"].isProcessing).toBe(true);
+    expect(state.activeTurnIdByThread["thread-3"]).toBe("turn-2");
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "historyPage",
+        threadId: "thread-3",
+        plan: expect.objectContaining({ processingTimestamp: 1_700_000_000_000 }),
+      }),
+    );
   });
 
   it("keeps resume loading true until overlapping resumes finish", async () => {

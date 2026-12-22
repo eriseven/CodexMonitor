@@ -1,3 +1,4 @@
+import { threadDataKey } from "../threadHistory";
 import type { ConversationItem } from "@/types";
 import { normalizeItem, prepareThreadItems, upsertItem } from "@utils/threadItems";
 import type { ThreadAction, ThreadState } from "../useThreadsReducer";
@@ -15,9 +16,15 @@ import {
 } from "./common";
 
 export function reduceThreadItems(state: ThreadState, action: ThreadAction): ThreadState {
+  if (!("threadId" in action) || !action.threadId) return state;
+  const key = threadDataKey(
+    state.itemWorkspaceByThread,
+    "workspaceId" in action ? action.workspaceId : undefined,
+    action.threadId,
+  );
   switch (action.type) {
     case "addAssistantMessage": {
-      const list = state.itemsByThread[action.threadId] ?? [];
+      const list = state.itemsByThread[key] ?? [];
       const message: ConversationItem = {
         id: `${Date.now()}-assistant`,
         kind: "message",
@@ -28,22 +35,26 @@ export function reduceThreadItems(state: ThreadState, action: ThreadAction): Thr
         ...state,
         itemsByThread: {
           ...state.itemsByThread,
-          [action.threadId]: prepareThreadItems([...list, message], { maxItemsPerThread: state.maxItemsPerThread }),
+          [key]: prepareThreadItems([...list, message], {
+            maxItemsPerThread: state.maxItemsPerThread,
+          }),
         },
       };
     }
     case "appendAgentDelta": {
-      const list = [...(state.itemsByThread[action.threadId] ?? [])];
+      const list = [...(state.itemsByThread[key] ?? [])];
       const index = list.findIndex((msg) => msg.id === action.itemId);
       if (index >= 0 && list[index].kind === "message") {
         const existing = list[index];
         list[index] = {
           ...existing,
+          turnId: action.turnId ?? existing.turnId,
           text: mergeStreamingText(existing.text, action.delta),
         };
       } else {
         list.push({
           id: action.itemId,
+          turnId: action.turnId,
           kind: "message",
           role: "assistant",
           text: action.delta,
@@ -62,23 +73,25 @@ export function reduceThreadItems(state: ThreadState, action: ThreadAction): Thr
         ...state,
         itemsByThread: {
           ...state.itemsByThread,
-          [action.threadId]: updatedItems,
+          [key]: updatedItems,
         },
         threadsByWorkspace: nextThreadsByWorkspace,
       };
     }
     case "completeAgentMessage": {
-      const list = [...(state.itemsByThread[action.threadId] ?? [])];
+      const list = [...(state.itemsByThread[key] ?? [])];
       const index = list.findIndex((msg) => msg.id === action.itemId);
       if (index >= 0 && list[index].kind === "message") {
         const existing = list[index];
         list[index] = {
           ...existing,
+          turnId: action.turnId ?? existing.turnId,
           text: action.text || existing.text,
         };
       } else {
         list.push({
           id: action.itemId,
+          turnId: action.turnId,
           kind: "message",
           role: "assistant",
           text: action.text,
@@ -97,13 +110,13 @@ export function reduceThreadItems(state: ThreadState, action: ThreadAction): Thr
         ...state,
         itemsByThread: {
           ...state.itemsByThread,
-          [action.threadId]: updatedItems,
+          [key]: updatedItems,
         },
         threadsByWorkspace: nextThreadsByWorkspace,
       };
     }
     case "upsertItem": {
-      let list = state.itemsByThread[action.threadId] ?? [];
+      let list = state.itemsByThread[key] ?? [];
       const item = normalizeItem(action.item);
       const isUserMessage = item.kind === "message" && item.role === "user";
       const hadUserMessage = isUserMessage
@@ -166,7 +179,7 @@ export function reduceThreadItems(state: ThreadState, action: ThreadAction): Thr
         ...state,
         itemsByThread: {
           ...state.itemsByThread,
-          [action.threadId]: updatedItems,
+          [key]: updatedItems,
         },
         threadsByWorkspace: nextThreadsByWorkspace,
       };
@@ -176,11 +189,13 @@ export function reduceThreadItems(state: ThreadState, action: ThreadAction): Thr
         ...state,
         itemsByThread: {
           ...state.itemsByThread,
-          [action.threadId]: prepareThreadItems(action.items, { maxItemsPerThread: state.maxItemsPerThread }),
+          [key]: prepareThreadItems(action.items, {
+            maxItemsPerThread: state.maxItemsPerThread,
+          }),
         },
       };
     case "appendReasoningSummary": {
-      const list = state.itemsByThread[action.threadId] ?? [];
+      const list = state.itemsByThread[key] ?? [];
       const index = list.findIndex((entry) => entry.id === action.itemId);
       const base =
         index >= 0 && list[index].kind === "reasoning"
@@ -206,12 +221,12 @@ export function reduceThreadItems(state: ThreadState, action: ThreadAction): Thr
         ...state,
         itemsByThread: {
           ...state.itemsByThread,
-          [action.threadId]: prepareThreadItems(next, { maxItemsPerThread: state.maxItemsPerThread }),
+          [key]: prepareThreadItems(next, { maxItemsPerThread: state.maxItemsPerThread }),
         },
       };
     }
     case "appendReasoningSummaryBoundary": {
-      const list = state.itemsByThread[action.threadId] ?? [];
+      const list = state.itemsByThread[key] ?? [];
       const index = list.findIndex((entry) => entry.id === action.itemId);
       const base =
         index >= 0 && list[index].kind === "reasoning"
@@ -234,12 +249,12 @@ export function reduceThreadItems(state: ThreadState, action: ThreadAction): Thr
         ...state,
         itemsByThread: {
           ...state.itemsByThread,
-          [action.threadId]: prepareThreadItems(next, { maxItemsPerThread: state.maxItemsPerThread }),
+          [key]: prepareThreadItems(next, { maxItemsPerThread: state.maxItemsPerThread }),
         },
       };
     }
     case "appendReasoningContent": {
-      const list = state.itemsByThread[action.threadId] ?? [];
+      const list = state.itemsByThread[key] ?? [];
       const index = list.findIndex((entry) => entry.id === action.itemId);
       const base =
         index >= 0 && list[index].kind === "reasoning"
@@ -265,12 +280,12 @@ export function reduceThreadItems(state: ThreadState, action: ThreadAction): Thr
         ...state,
         itemsByThread: {
           ...state.itemsByThread,
-          [action.threadId]: prepareThreadItems(next, { maxItemsPerThread: state.maxItemsPerThread }),
+          [key]: prepareThreadItems(next, { maxItemsPerThread: state.maxItemsPerThread }),
         },
       };
     }
     case "appendPlanDelta": {
-      const list = state.itemsByThread[action.threadId] ?? [];
+      const list = state.itemsByThread[key] ?? [];
       const index = list.findIndex((entry) => entry.id === action.itemId);
       const base =
         index >= 0 && list[index].kind === "tool"
@@ -302,12 +317,12 @@ export function reduceThreadItems(state: ThreadState, action: ThreadAction): Thr
         ...state,
         itemsByThread: {
           ...state.itemsByThread,
-          [action.threadId]: prepareThreadItems(next, { maxItemsPerThread: state.maxItemsPerThread }),
+          [key]: prepareThreadItems(next, { maxItemsPerThread: state.maxItemsPerThread }),
         },
       };
     }
     case "appendToolOutput": {
-      const list = state.itemsByThread[action.threadId] ?? [];
+      const list = state.itemsByThread[key] ?? [];
       const index = list.findIndex((entry) => entry.id === action.itemId);
       if (index < 0 || list[index].kind !== "tool") {
         return state;
@@ -323,7 +338,7 @@ export function reduceThreadItems(state: ThreadState, action: ThreadAction): Thr
         ...state,
         itemsByThread: {
           ...state.itemsByThread,
-          [action.threadId]: prepareThreadItems(next, { maxItemsPerThread: state.maxItemsPerThread }),
+          [key]: prepareThreadItems(next, { maxItemsPerThread: state.maxItemsPerThread }),
         },
       };
     }

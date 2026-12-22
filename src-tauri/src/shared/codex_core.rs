@@ -270,9 +270,51 @@ pub(crate) async fn resume_thread_core(
     thread_id: String,
 ) -> Result<Value, String> {
     let session = get_session_clone(sessions, &workspace_id).await?;
-    let params = json!({ "threadId": thread_id });
+    let params = json!({ "threadId": thread_id, "excludeTurns": true });
     session
         .send_request_for_workspace(&workspace_id, "thread/resume", params)
+        .await
+}
+
+const HISTORY_TURN_LIMIT: u32 = 5;
+const HISTORY_ITEM_LIMIT: u32 = 50;
+
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum HistoryItemsView {
+    NotLoaded,
+    Full,
+}
+
+pub(crate) async fn list_thread_turns_core(
+    sessions: &Mutex<HashMap<String, Arc<WorkspaceSession>>>,
+    workspace_id: String,
+    thread_id: String,
+    cursor: Option<String>,
+    items_view: HistoryItemsView,
+) -> Result<Value, String> {
+    let session = get_session_clone(sessions, &workspace_id).await?;
+    let params = json!({
+        "threadId": thread_id, "cursor": cursor, "limit": HISTORY_TURN_LIMIT,
+        "sortDirection": "desc", "itemsView": items_view
+    });
+    session
+        .send_request_for_workspace(&workspace_id, "thread/turns/list", params)
+        .await
+}
+
+pub(crate) async fn list_thread_items_core(
+    sessions: &Mutex<HashMap<String, Arc<WorkspaceSession>>>,
+    workspace_id: String,
+    thread_id: String,
+    cursor: Option<String>,
+) -> Result<Value, String> {
+    let session = get_session_clone(sessions, &workspace_id).await?;
+    let params = json!({
+        "threadId": thread_id, "cursor": cursor, "limit": HISTORY_ITEM_LIMIT, "sortDirection": "desc"
+    });
+    session
+        .send_request_for_workspace(&workspace_id, "thread/items/list", params)
         .await
 }
 
@@ -318,7 +360,7 @@ pub(crate) async fn fork_thread_core(
     thread_id: String,
 ) -> Result<Value, String> {
     let session = get_session_clone(sessions, &workspace_id).await?;
-    let params = json!({ "threadId": thread_id });
+    let params = json!({ "threadId": thread_id, "excludeTurns": true });
     session
         .send_request_for_workspace(&workspace_id, "thread/fork", params)
         .await
@@ -1027,7 +1069,7 @@ mod tests {
 }
 
 #[cfg(all(test, unix))]
-mod wire_tests {
+pub(crate) mod wire_tests {
     use super::*;
     use crate::types::{WorkspaceKind, WorkspaceSettings};
     use std::process::Stdio;
@@ -1035,7 +1077,7 @@ mod wire_tests {
     use tokio::process::Command;
 
     // Echo the serialized app-server request and satisfy its pending RPC locally.
-    fn capture(
+    pub(crate) fn capture(
         reply: Value,
     ) -> (
         Mutex<HashMap<String, Arc<WorkspaceSession>>>,
@@ -1091,6 +1133,56 @@ mod wire_tests {
             request
         });
         (sessions, workspaces, wire)
+    }
+
+    #[test]
+    fn history_pages_are_bounded_and_preserve_rpc_errors() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            for view in [None, Some(HistoryItemsView::NotLoaded), Some(HistoryItemsView::Full)] {
+                for cursor in [None, Some("opaque/+".to_string())] {
+                    let reply = json!({"error":{"code":-32601,"message":"unsupported"}});
+                    let (sessions, _, wire) = capture(reply.clone());
+                    let response = if let Some(view) = view {
+                        list_thread_turns_core(&sessions, "w".into(), "t".into(), cursor.clone(), view).await
+                    } else {
+                        list_thread_items_core(&sessions, "w".into(), "t".into(), cursor.clone()).await
+                    };
+                    assert_eq!(response.unwrap(), reply);
+                    let request = wire.await.unwrap();
+                    let mut params = json!({"threadId":"t", "cursor":cursor, "sortDirection":"desc", "limit":50});
+                    if let Some(view) = view {
+                        assert_eq!(request["method"], "thread/turns/list");
+                        params["limit"] = json!(5);
+                        params["itemsView"] = json!(view);
+                    } else {
+                        assert_eq!(request["method"], "thread/items/list");
+                    }
+                    assert_eq!(request["params"], params);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn history_resume_and_fork_are_metadata_only() {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            for method in ["thread/resume", "thread/fork"] {
+                let reply = json!({"result":{"thread":{"id":"child","turns":[]}}});
+                let (sessions, _, wire) = capture(reply.clone());
+                let response = if method == "thread/resume" {
+                    resume_thread_core(&sessions, "w".into(), "t".into()).await
+                } else {
+                    fork_thread_core(&sessions, "w".into(), "t".into()).await
+                };
+                assert_eq!(response.unwrap(), reply);
+                let request = wire.await.unwrap();
+                assert_eq!(request["method"], method);
+                assert_eq!(
+                    request["params"],
+                    json!({"threadId":"t", "excludeTurns":true})
+                );
+            }
+        });
     }
 
     #[test]

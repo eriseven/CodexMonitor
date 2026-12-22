@@ -173,6 +173,8 @@ fn can_retry_after_disconnect(method: &str) -> bool {
             | "list_workspace_files"
             | "list_workspaces"
             | "model_list"
+            | "list_thread_turns"
+            | "list_thread_items"
             | "read_thread"
             | "read_agent_config_toml"
             | "read_workspace_file"
@@ -265,6 +267,8 @@ mod tests {
     #[test]
     fn retries_only_retry_safe_methods_after_disconnect() {
         assert!(can_retry_after_disconnect("resume_thread"));
+        assert!(can_retry_after_disconnect("list_thread_turns"));
+        assert!(can_retry_after_disconnect("list_thread_items"));
         assert!(can_retry_after_disconnect("list_threads"));
         assert!(can_retry_after_disconnect("local_usage_snapshot"));
         assert!(!can_retry_after_disconnect("send_user_message"));

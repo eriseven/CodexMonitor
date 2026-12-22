@@ -301,6 +301,7 @@ describe("useThreadItemEvents", () => {
 
     expect(dispatch).toHaveBeenCalledWith({
       type: "appendReasoningSummaryBoundary",
+      workspaceId: "ws-1",
       threadId: "thread-1",
       itemId: "reasoning-1",
     });
@@ -315,6 +316,7 @@ describe("useThreadItemEvents", () => {
 
     expect(dispatch).toHaveBeenCalledWith({
       type: "appendPlanDelta",
+      workspaceId: "ws-1",
       threadId: "thread-1",
       itemId: "plan-1",
       delta: "- Step 1",

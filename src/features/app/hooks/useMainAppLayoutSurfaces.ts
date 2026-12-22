@@ -41,6 +41,8 @@ type UseMainAppLayoutSurfacesArgs = {
   threadParentById: SidebarProps["threadParentById"];
   threadStatusById: ThreadState["threadStatusById"];
   threadResumeLoadingById: Record<string, boolean>;
+  activeHistory?: LayoutNodesOptions["primary"]["messagesProps"]["history"];
+  loadOlderMessages?: LayoutNodesOptions["primary"]["messagesProps"]["onLoadOlderMessages"];
   threadListLoadingByWorkspace: SidebarProps["threadListLoadingByWorkspace"];
   threadListPagingByWorkspace: SidebarProps["threadListPagingByWorkspace"];
   threadListCursorByWorkspace: SidebarProps["threadListCursorByWorkspace"];
@@ -244,6 +246,8 @@ function buildPrimarySurface({
   threadParentById,
   threadStatusById,
   threadResumeLoadingById,
+  activeHistory,
+  loadOlderMessages,
   threadListLoadingByWorkspace,
   threadListPagingByWorkspace,
   threadListCursorByWorkspace,
@@ -438,6 +442,8 @@ function buildPrimarySurface({
     },
     messagesProps: {
       items: activeItems,
+      history: activeHistory,
+      onLoadOlderMessages: loadOlderMessages,
       threadId: activeThreadId ?? null,
       workspaceId: activeWorkspace?.id ?? null,
       workspacePath: activeWorkspace?.path ?? null,
@@ -951,6 +957,8 @@ export function useMainAppLayoutSurfaces({
   threadParentById,
   threadStatusById,
   threadResumeLoadingById,
+  activeHistory,
+  loadOlderMessages,
   threadListLoadingByWorkspace,
   threadListPagingByWorkspace,
   threadListCursorByWorkspace,
@@ -1113,6 +1121,8 @@ export function useMainAppLayoutSurfaces({
     threadParentById,
     threadStatusById,
     threadResumeLoadingById,
+    activeHistory,
+    loadOlderMessages,
     threadListLoadingByWorkspace,
     threadListPagingByWorkspace,
     threadListCursorByWorkspace,

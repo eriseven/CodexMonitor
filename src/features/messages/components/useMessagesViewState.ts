@@ -1,7 +1,7 @@
+import { useMessageScroll, type HistoryView } from "./useMessageScroll";
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -9,7 +9,6 @@ import {
 import type { ConversationItem } from "../../../types";
 import { isPlanReadyTaggedMessage } from "../../../utils/internalPlanReadyMessages";
 import {
-  SCROLL_THRESHOLD_PX,
   buildToolGroups,
   computePlanFollowupState,
   parseReasoning,
@@ -31,6 +30,9 @@ function toMarkdownQuote(text: string): string {
 type UseMessagesViewStateArgs = {
   items: ConversationItem[];
   threadId: string | null;
+  workspaceId: string | null;
+  history?: HistoryView;
+  onLoadOlderMessages?: () => void;
   isThinking: boolean;
   activeUserInputRequestId: string | number | null;
   hasVisibleUserInputRequest: boolean;
@@ -42,6 +44,9 @@ type UseMessagesViewStateArgs = {
 export function useMessagesViewState({
   items,
   threadId,
+  workspaceId,
+  history,
+  onLoadOlderMessages,
   isThinking,
   activeUserInputRequestId,
   hasVisibleUserInputRequest,
@@ -49,9 +54,6 @@ export function useMessagesViewState({
   onPlanSubmitChanges,
   onQuoteMessage,
 }: UseMessagesViewStateArgs) {
-  const bottomRef = useRef<HTMLDivElement | null>(null);
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const autoScrollRef = useRef(true);
   const copyTimeoutRef = useRef<number | null>(null);
   const manuallyToggledExpandedRef = useRef<Set<string>>(new Set());
 
@@ -65,50 +67,13 @@ export function useMessagesViewState({
 
   const scrollKey = `${scrollKeyForItems(items)}-${activeUserInputRequestId ?? "no-input"}`;
 
-  const isNearBottom = useCallback(
-    (node: HTMLDivElement) =>
-      node.scrollHeight - node.scrollTop - node.clientHeight <= SCROLL_THRESHOLD_PX,
-    [],
+  const scroll = useMessageScroll(
+    JSON.stringify([workspaceId, threadId]),
+    scrollKey,
+    isThinking,
+    history,
+    onLoadOlderMessages,
   );
-
-  const updateAutoScroll = useCallback(() => {
-    if (!containerRef.current) {
-      return;
-    }
-    autoScrollRef.current = isNearBottom(containerRef.current);
-  }, [isNearBottom]);
-
-  const requestAutoScroll = useCallback(() => {
-    const container = containerRef.current;
-    const shouldScroll =
-      autoScrollRef.current || (container ? isNearBottom(container) : true);
-    if (!shouldScroll) {
-      return;
-    }
-    if (container) {
-      container.scrollTop = container.scrollHeight;
-      return;
-    }
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [isNearBottom]);
-
-  useLayoutEffect(() => {
-    autoScrollRef.current = true;
-  }, [threadId]);
-
-  useLayoutEffect(() => {
-    const container = containerRef.current;
-    const shouldScroll =
-      autoScrollRef.current || (container ? isNearBottom(container) : true);
-    if (!shouldScroll) {
-      return;
-    }
-    if (container) {
-      container.scrollTop = container.scrollHeight;
-      return;
-    }
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [scrollKey, isThinking, isNearBottom, threadId]);
 
   useEffect(() => {
     return () => {
@@ -287,10 +252,7 @@ export function useMessagesViewState({
   }, [planFollowup.planItemId, threadId]);
 
   return {
-    bottomRef,
-    containerRef,
-    updateAutoScroll,
-    requestAutoScroll,
+    ...scroll,
     expandedItems,
     toggleExpanded,
     collapsedToolGroups,

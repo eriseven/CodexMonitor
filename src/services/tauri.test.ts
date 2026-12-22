@@ -16,6 +16,9 @@ import {
   getGitLog,
   getGitStatus,
   getOpenAppIcon,
+  listThreadItems,
+  listThreadTurns,
+  resumeThread,
   listThreads,
   listMcpServerStatus,
   readThread,
@@ -324,6 +327,25 @@ describe("tauri invoke wrappers", () => {
       limit: 25,
       sortKey: "updated_at",
     });
+  });
+
+  it("preserves history envelopes, cursor types and transport failures", async () => {
+    const params = { workspaceId: "w", threadId: "t" };
+    const error = { error: { code: -32601, message: "unsupported" } };
+    const page = { result: { data: [], nextCursor: "next" } };
+    await resumeThread("w", "t");
+    expect(invoke).toHaveBeenCalledWith("resume_thread", params);
+    vi.mocked(invoke).mockResolvedValueOnce(page).mockResolvedValueOnce(error);
+    await expect(listThreadTurns("w", "t", null, "full")).resolves.toEqual(page);
+    expect(invoke).toHaveBeenCalledWith("list_thread_turns", {
+      ...params,
+      cursor: null,
+      itemsView: "full",
+    });
+    await expect(listThreadItems("w", "t", "opaque")).resolves.toEqual(error);
+    expect(invoke).toHaveBeenCalledWith("list_thread_items", { ...params, cursor: "opaque" });
+    vi.mocked(invoke).mockRejectedValueOnce("disconnected");
+    await expect(listThreadTurns("w", "t", "next", "notLoaded")).rejects.toBe("disconnected");
   });
 
   it("maps workspaceId/threadId for read_thread", async () => {

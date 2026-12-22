@@ -332,6 +332,7 @@ function summarizeCommandExecution(item: Extract<ConversationItem, { kind: "tool
   const status: ExploreItem["status"] = normalizeCommandStatus(item.status);
   return {
     id: item.id,
+    turnId: item.turnId,
     kind: "explore",
     status,
     entries: coalescedEntries,

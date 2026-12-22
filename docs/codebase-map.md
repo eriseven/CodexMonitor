@@ -65,6 +65,7 @@ Use TS/Vite aliases for refactor-safe imports:
 - Reducer composition entrypoint: `src/features/threads/hooks/useThreadsReducer.ts`
 - Reducer slices: `src/features/threads/hooks/threadReducer/*`
 - Event-focused handlers: `src/features/threads/hooks/useThreadEventHandlers.ts`, `src/features/threads/hooks/useThreadTurnEvents.ts`, `src/features/threads/hooks/useThreadItemEvents.ts`, `src/features/threads/hooks/useThreadApprovalEvents.ts`, `src/features/threads/hooks/useThreadUserInputEvents.ts`
+- Conversation pagination and hydration: `src/features/threads/hooks/useThreadHistory.ts`, `threadHistoryRequests.ts`, `threadHistory.ts` and `threadReducer/threadHistorySlice.ts`. Scroll anchoring lives in `src/features/messages/components/useMessageScroll.ts`.
 - Message send/steer/interrupt: `src/features/threads/hooks/useThreadMessaging.ts`
 - Persistence/local thread metadata: `src/features/threads/hooks/useThreadStorage.ts`, `src/features/threads/utils/threadStorage.ts`
 

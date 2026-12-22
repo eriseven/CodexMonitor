@@ -98,11 +98,12 @@ describe("useAppServerEvents", () => {
         workspace_id: "ws-1",
         message: {
           method: "item/agentMessage/delta",
-          params: { threadId: "thread-1", itemId: "item-1", delta: "Hello" },
+          params: { threadId: "thread-1", turnId: "turn", itemId: "item-1", delta: "Hello" },
         },
       });
     });
     expect(handlers.onAgentMessageDelta).toHaveBeenCalledWith({
+      turnId: "turn",
       workspaceId: "ws-1",
       threadId: "thread-1",
       itemId: "item-1",
@@ -343,17 +344,20 @@ describe("useAppServerEvents", () => {
           method: "item/completed",
           params: {
             threadId: "thread-1",
+            turnId: "turn",
             item: { type: "agentMessage", id: "item-2", text: "Done" },
           },
         },
       });
     });
     expect(handlers.onItemCompleted).toHaveBeenCalledWith("ws-1", "thread-1", {
+      turnId: "turn",
       type: "agentMessage",
       id: "item-2",
       text: "Done",
     });
     expect(handlers.onAgentMessageCompleted).toHaveBeenCalledWith({
+      turnId: "turn",
       workspaceId: "ws-1",
       threadId: "thread-1",
       itemId: "item-2",

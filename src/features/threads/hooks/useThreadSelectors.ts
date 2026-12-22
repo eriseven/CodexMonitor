@@ -1,3 +1,4 @@
+import { threadDataKey } from "./threadHistory";
 import { useMemo } from "react";
 import type { ConversationItem } from "@/types";
 import type { ThreadState } from "./useThreadsReducer";
@@ -9,6 +10,7 @@ import {
 type UseThreadSelectorsOptions = {
   activeWorkspaceId: string | null;
   activeThreadIdByWorkspace: ThreadState["activeThreadIdByWorkspace"];
+  itemWorkspaceByThread?: ThreadState["itemWorkspaceByThread"];
   itemsByThread: ThreadState["itemsByThread"];
   threadsByWorkspace: ThreadState["threadsByWorkspace"];
 };
@@ -16,6 +18,7 @@ type UseThreadSelectorsOptions = {
 export function useThreadSelectors({
   activeWorkspaceId,
   activeThreadIdByWorkspace,
+  itemWorkspaceByThread,
   itemsByThread,
   threadsByWorkspace,
 }: UseThreadSelectorsOptions) {
@@ -31,11 +34,20 @@ export function useThreadSelectors({
   const activeItems = useMemo<ConversationItem[]>(
     () =>
       getActiveItemsForThread({
-        activeThreadId,
+        activeThreadId:
+          activeThreadId && itemWorkspaceByThread
+            ? threadDataKey(itemWorkspaceByThread, activeWorkspaceId, activeThreadId)
+            : activeThreadId,
         itemsByThread,
         threads: activeWorkspaceThreads,
       }),
-    [activeThreadId, activeWorkspaceThreads, itemsByThread],
+    [
+      activeThreadId,
+      activeWorkspaceId,
+      activeWorkspaceThreads,
+      itemWorkspaceByThread,
+      itemsByThread,
+    ],
   );
 
   return { activeThreadId, activeItems };

@@ -1,3 +1,4 @@
+import { threadDataKey } from "../threadHistory";
 import type { ThreadSummary } from "@/types";
 import type { ThreadAction, ThreadState } from "../useThreadsReducer";
 import { prefersUpdatedSort } from "./common";
@@ -125,7 +126,8 @@ export function reduceThreadLifecycle(
         state.activeThreadIdByWorkspace[action.workspaceId] === action.threadId
           ? filtered[0]?.id ?? null
           : state.activeThreadIdByWorkspace[action.workspaceId] ?? null;
-      const { [action.threadId]: _, ...restItems } = state.itemsByThread;
+      const key = threadDataKey(state.itemWorkspaceByThread, action.workspaceId, action.threadId);
+      const { [key]: _, ...restItems } = state.itemsByThread;
       const { [action.threadId]: __, ...restStatus } = state.threadStatusById;
       const { [action.threadId]: ___, ...restTurns } = state.activeTurnIdByThread;
       const { [action.threadId]: ____, ...restDiffs } = state.turnDiffByThread;

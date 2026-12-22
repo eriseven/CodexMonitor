@@ -161,11 +161,13 @@ CodexMonitor status:
 - `thread/archive`
 - `thread/compact/start`
 - `thread/fork`
+- `thread/items/list`
 - `thread/list`
 - `thread/name/set`
 - `thread/read`
 - `thread/resume`
 - `thread/start`
+- `thread/turns/list`
 - `turn/interrupt`
 - `turn/start`
 - `turn/steer`
@@ -175,6 +177,22 @@ CodexMonitor status:
 - `skills/list` sends `cwds: [workspacePath]` and `forceReload: true`. The UI selects the matching normalized cwd and ignores superseded responses. The backend broadcasts unscoped `skills/changed` notifications to all workspaces sharing the process.
 - Inline review sends `review/start` on the selected thread. Detached review starts an inactive thread in the same workspace and sends `review/start` with `delivery: "inline"` there. Parent linking, titles and start/exit notices are handled in the client.
 - `turn/start` forwards the optional `serviceTier` override (`"fast"` or `null`) alongside `model`, `effort` and `collaborationMode`.
+
+### Conversation history
+
+The desktop and TCP daemon adapters use the same shared core. The frontend
+routes `list_thread_turns` and `list_thread_items` through `src/services/tauri.ts`.
+These calls are independent of sidebar pagination via `thread/list`.
+
+- `thread/resume` and `thread/fork` send `excludeTurns: true`. Empty inline turns are expected. The fork response supplies the child ID. Loading or retrying a child never forks the parent again. A newly started thread can send its first prompt before any history exists.
+- For paginated storage, the first read pairs five recent `thread/turns/list` headers (`itemsView: "notLoaded"`) with up to 50 raw `thread/items/list` entries across turns. Entries carry `turnId` and `item`. Both requests use descending order. Each uses its own inclusive resume anchor (`turnsBackwardsCursor` or `itemsBackwardsCursor`) when available. Older pages use only that list’s `nextCursor`.
+- Legacy storage reads five full turns per page with `itemsView: "full"`. Turn order is reversed for display and item order within each turn is preserved. An unknown mode starts on the paginated path. Only an item RPC error with code `-32601` and a successful turns query permit fallback. Transport failures and other RPC errors remain retryable. The legacy path uses the turns anchor.
+- `useThreadHistory.ts` coordinates requests by workspace, thread and generation. `threadHistorySlice.ts` merges at commit time. Early pages leave current turn state and previews alone. Persisted items retain their turn IDs. Completed legacy turns can have synthetic `item-N` IDs, so matching live rows within that turn also uses row kind and occurrence.
+- Scrolling toward the top or selecting **Load earlier messages** reads one page. Empty or non-renderable pages with a fresh cursor require a manual request. Exhausted or repeated cursors stop pagination. The local scrollback cap defaults to 200 items. Raising a reached cap allows a fresh first-page read. Unlimited retains loaded pages on demand.
+- Images and tool outputs use the regular inline representation and existing display limits. Deferred output retrieval, `thread/items/read` and cross-resume page caching are outside this path.
+
+See the [App Server history API](https://learn.chatgpt.com/docs/app-server) and
+`scripts/probe-thread-history.mjs` for the isolated protocol checks.
 
 ## Missing Client Requests
 
@@ -207,7 +225,7 @@ CodexMonitor status:
 | rollout | `rollout/compress` |
 | server | `server/diagnostics` |
 | skills | `skills/config/write`, `skills/extraRoots/set` |
-| thread | `thread/approveGuardianDeniedAction`, `thread/attachment/add`, `thread/attachment/list`, `thread/attachment/remove`, `thread/attachmentOwner/list`, `thread/backgroundTerminals/clean`, `thread/backgroundTerminals/list`, `thread/backgroundTerminals/terminate`, `thread/decrement_elicitation`, `thread/delete`, `thread/environment/attach`, `thread/goal/clear`, `thread/goal/get`, `thread/goal/set`, `thread/guardianReview`, `thread/images/read`, `thread/increment_elicitation`, `thread/inject_items`, `thread/items/list`, `thread/items/read`, `thread/loaded/list`, `thread/memory/read`, `thread/memoryMode/set`, `thread/metadata/list`, `thread/metadata/update`, `thread/prediction/request`, `thread/prepareApprovedPlan`, `thread/queue/add`, `thread/queue/delete`, `thread/queue/list`, `thread/queue/reorder`, `thread/queue/start`, `thread/queue/update`, `thread/readState/update`, `thread/realtime/appendAudio`, `thread/realtime/appendSpeech`, `thread/realtime/appendText`, `thread/realtime/list`, `thread/realtime/listVoices`, `thread/realtime/start`, `thread/realtime/stop`, `thread/revert`, `thread/sample`, `thread/sample/cancel`, `thread/search`, `thread/search/cancel`, `thread/search/stream`, `thread/search/stream/cancel`, `thread/searchOccurrences`, `thread/section/move`, `thread/settings/update`, `thread/shellCommand`, `thread/timeline/list`, `thread/turns/list`, `thread/unarchive`, `thread/unsubscribe` |
+| thread | `thread/approveGuardianDeniedAction`, `thread/attachment/add`, `thread/attachment/list`, `thread/attachment/remove`, `thread/attachmentOwner/list`, `thread/backgroundTerminals/clean`, `thread/backgroundTerminals/list`, `thread/backgroundTerminals/terminate`, `thread/decrement_elicitation`, `thread/delete`, `thread/environment/attach`, `thread/goal/clear`, `thread/goal/get`, `thread/goal/set`, `thread/guardianReview`, `thread/images/read`, `thread/increment_elicitation`, `thread/inject_items`, `thread/items/read`, `thread/loaded/list`, `thread/memory/read`, `thread/memoryMode/set`, `thread/metadata/list`, `thread/metadata/update`, `thread/prediction/request`, `thread/prepareApprovedPlan`, `thread/queue/add`, `thread/queue/delete`, `thread/queue/list`, `thread/queue/reorder`, `thread/queue/start`, `thread/queue/update`, `thread/readState/update`, `thread/realtime/appendAudio`, `thread/realtime/appendSpeech`, `thread/realtime/appendText`, `thread/realtime/list`, `thread/realtime/listVoices`, `thread/realtime/start`, `thread/realtime/stop`, `thread/revert`, `thread/sample`, `thread/sample/cancel`, `thread/search`, `thread/search/cancel`, `thread/search/stream`, `thread/search/stream/cancel`, `thread/searchOccurrences`, `thread/section/move`, `thread/settings/update`, `thread/shellCommand`, `thread/timeline/list`, `thread/unarchive`, `thread/unsubscribe` |
 | threadSection | `threadSection/create`, `threadSection/delete`, `threadSection/list`, `threadSection/update` |
 | turn | `turn/settings/update` |
 | userVerification | `userVerification/cancel`, `userVerification/delete`, `userVerification/enroll`, `userVerification/status`, `userVerification/verify` |

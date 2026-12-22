@@ -48,6 +48,36 @@ pub(super) async fn try_handle(
             };
             Some(state.resume_thread(workspace_id, thread_id).await)
         }
+        "list_thread_turns" | "list_thread_items" => {
+            let workspace_id = match parse_string(params, "workspaceId") {
+                Ok(value) => value,
+                Err(err) => return Some(Err(err)),
+            };
+            let thread_id = match parse_string(params, "threadId") {
+                Ok(value) => value,
+                Err(err) => return Some(Err(err)),
+            };
+            let cursor = match serde_json::from_value(params["cursor"].clone()) {
+                Ok(value) => value,
+                Err(err) => return Some(Err(err.to_string())),
+            };
+            if method == "list_thread_items" {
+                return Some(
+                    state
+                        .list_thread_items(workspace_id, thread_id, cursor)
+                        .await,
+                );
+            }
+            let view = match serde_json::from_value(params["itemsView"].clone()) {
+                Ok(value) => value,
+                Err(err) => return Some(Err(err.to_string())),
+            };
+            Some(
+                state
+                    .list_thread_turns(workspace_id, thread_id, cursor, view)
+                    .await,
+            )
+        }
         "read_thread" => {
             let workspace_id = match parse_string(params, "workspaceId") {
                 Ok(value) => value,

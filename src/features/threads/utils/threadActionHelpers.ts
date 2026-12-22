@@ -5,11 +5,9 @@ import type {
   WorkspaceInfo,
 } from "@/types";
 import {
-  buildItemsFromThread,
   getThreadCreatedTimestamp,
   getThreadTimestamp,
   isReviewingFromThread,
-  mergeThreadItems,
   previewThreadName,
 } from "@utils/threadItems";
 import { asString, normalizeRootPath } from "./threadNormalize";
@@ -36,16 +34,13 @@ type ThreadRecord = Record<string, unknown>;
 type ThreadStatusLookup = Record<string, { isProcessing?: boolean } | undefined>;
 
 export type ResumeHydrationPlan = {
-  keepLocalProcessing: boolean;
   lastMessageText: string | null;
   lastMessageTimestamp: number | null;
-  mergedItems: ConversationItem[];
   processingTimestamp: number;
   resumedActiveTurnId: string | null;
-  shouldHydrate: boolean;
   shouldMarkProcessing: boolean;
   threadName: string | null;
-  reviewing: boolean;
+  reviewing: boolean | null;
 };
 
 export type ThreadPreviewUpdate = {
@@ -120,39 +115,23 @@ export function getThreadListNextCursor(result: Record<string, unknown>) {
 export function buildResumeHydrationPlan({
   getCustomName,
   localActiveTurnId,
-  localItems,
+  items,
+  headers,
   localStatus,
-  replaceLocal,
   thread,
   threadId,
   workspaceId,
 }: {
   getCustomName: (workspaceId: string, threadId: string) => string | undefined;
   localActiveTurnId: string | null;
-  localItems: ConversationItem[];
+  items: ConversationItem[];
+  headers: ThreadRecord[];
   localStatus: { isProcessing?: boolean } | undefined;
-  replaceLocal: boolean;
   thread: ThreadRecord;
   threadId: string;
   workspaceId: string;
 }): ResumeHydrationPlan {
-  const items = buildItemsFromThread(thread);
-  if (localItems.length > 0 && !replaceLocal) {
-    return {
-      keepLocalProcessing: false,
-      lastMessageText: null,
-      lastMessageTimestamp: null,
-      mergedItems: localItems,
-      processingTimestamp: Date.now(),
-      resumedActiveTurnId: null,
-      shouldHydrate: false,
-      shouldMarkProcessing: false,
-      threadName: null,
-      reviewing: false,
-    };
-  }
-
-  const resumedTurnState = getResumedTurnState(thread);
+  const resumedTurnState = getResumedTurnState({ ...thread, turns: headers });
   const keepLocalProcessing =
     (localStatus?.isProcessing ?? false) &&
     !resumedTurnState.activeTurnId &&
@@ -162,23 +141,11 @@ export function buildResumeHydrationPlan({
     : resumedTurnState.activeTurnId;
   const shouldMarkProcessing = keepLocalProcessing || Boolean(resumedActiveTurnId);
   const processingTimestamp = resumedTurnState.activeTurnStartedAtMs ?? Date.now();
-  const hasOverlap =
-    items.length > 0 &&
-    localItems.length > 0 &&
-    items.some((item) => localItems.some((local) => local.id === item.id));
-  const mergedItems =
-    items.length > 0
-      ? replaceLocal
-        ? items
-        : localItems.length > 0 && !hasOverlap
-          ? localItems
-          : mergeThreadItems(items, localItems)
-      : localItems;
   const preview = asString(thread.preview ?? "");
   const customName = getCustomName(workspaceId, threadId);
   const threadName =
     !customName && preview ? previewThreadName(preview, "New Agent") : null;
-  const lastAgentMessage = [...mergedItems]
+  const lastAgentMessage = [...items]
     .reverse()
     .find(
       (item) => item.kind === "message" && item.role === "assistant",
@@ -189,14 +156,14 @@ export function buildResumeHydrationPlan({
       : preview;
 
   return {
-    keepLocalProcessing,
     lastMessageText: lastMessageText || null,
     lastMessageTimestamp: lastMessageText ? getThreadTimestamp(thread) : null,
-    mergedItems,
     processingTimestamp,
     resumedActiveTurnId,
-    reviewing: isReviewingFromThread(thread),
-    shouldHydrate: true,
+    reviewing:
+      items.some((item) => item.kind === "review") || !shouldMarkProcessing
+        ? isReviewingFromThread(thread)
+        : null,
     shouldMarkProcessing,
     threadName,
   };

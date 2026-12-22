@@ -251,7 +251,7 @@ export function SettingsDisplaySection({
       </div>
       <SettingsToggleRow
         title="Unlimited chat history"
-        subtitle="Keep full thread history in memory (may impact performance)."
+        subtitle="Keep all messages loaded as you scroll up. Long threads may use more memory."
       >
         <SettingsToggleSwitch
           pressed={scrollbackUnlimited}
@@ -279,8 +279,8 @@ export function SettingsDisplaySection({
           ))}
         </select>
         <div className="settings-help">
-          Higher values keep more history but may increase memory usage. Use “Sync from
-          server” on a thread to re-fetch older messages.
+          Scroll up in a conversation to load earlier messages. After raising the limit, select
+          “Reload history” to start again from the latest page.
         </div>
       </div>
       <div className="settings-field">

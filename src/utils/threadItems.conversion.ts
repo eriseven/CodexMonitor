@@ -256,7 +256,11 @@ export function buildItemsFromThread(thread: Record<string, unknown>) {
     turnItems.forEach((item) => {
       const converted = buildConversationItemFromThreadItem(item);
       if (converted) {
-        items.push(converted);
+        items.push(
+          typeof turnRecord.id === "string"
+            ? { ...converted, turnId: turnRecord.id }
+            : converted,
+        );
       }
     });
   });

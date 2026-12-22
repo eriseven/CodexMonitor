@@ -1,3 +1,9 @@
+import {
+  reduceHistory,
+  trackHistoryChanges,
+  type HistoryAction,
+  type ThreadHistory,
+} from "./threadReducer/threadHistorySlice";
 import type {
   AccountSnapshot,
   ApprovalRequest,
@@ -26,6 +32,8 @@ type ThreadActivityStatus = {
 
 export type ThreadState = {
   activeThreadIdByWorkspace: Record<string, string | null>;
+  itemWorkspaceByThread: Record<string, string>;
+  historyByThread: Record<string, ThreadHistory>;
   itemsByThread: Record<string, ConversationItem[]>;
   maxItemsPerThread: number | null;
   threadsByWorkspace: Record<string, ThreadSummary[]>;
@@ -49,6 +57,7 @@ export type ThreadState = {
 };
 
 export type ThreadAction =
+  | HistoryAction
   | { type: "setActiveThreadId"; workspaceId: string; threadId: string | null }
   | { type: "setMaxItemsPerThread"; maxItemsPerThread: number | null }
   | { type: "ensureThread"; workspaceId: string; threadId: string }
@@ -84,6 +93,7 @@ export type ThreadAction =
     }
   | {
       type: "appendAgentDelta";
+      turnId?: string;
       workspaceId: string;
       threadId: string;
       itemId: string;
@@ -92,6 +102,7 @@ export type ThreadAction =
     }
   | {
       type: "completeAgentMessage";
+      turnId?: string;
       workspaceId: string;
       threadId: string;
       itemId: string;
@@ -108,18 +119,38 @@ export type ThreadAction =
   | { type: "setThreadItems"; threadId: string; items: ConversationItem[] }
   | {
       type: "appendReasoningSummary";
+      workspaceId?: string;
       threadId: string;
       itemId: string;
       delta: string;
     }
   | {
       type: "appendReasoningSummaryBoundary";
+      workspaceId?: string;
       threadId: string;
       itemId: string;
     }
-  | { type: "appendReasoningContent"; threadId: string; itemId: string; delta: string }
-  | { type: "appendPlanDelta"; threadId: string; itemId: string; delta: string }
-  | { type: "appendToolOutput"; threadId: string; itemId: string; delta: string }
+  | {
+      type: "appendReasoningContent";
+      workspaceId?: string;
+      threadId: string;
+      itemId: string;
+      delta: string;
+    }
+  | {
+      type: "appendPlanDelta";
+      workspaceId?: string;
+      threadId: string;
+      itemId: string;
+      delta: string;
+    }
+  | {
+      type: "appendToolOutput";
+      workspaceId?: string;
+      threadId: string;
+      itemId: string;
+      delta: string;
+    }
   | {
       type: "setThreads";
       workspaceId: string;
@@ -182,6 +213,8 @@ const emptyItems: Record<string, ConversationItem[]> = {};
 
 export const initialState: ThreadState = {
   activeThreadIdByWorkspace: {},
+  itemWorkspaceByThread: {},
+  historyByThread: {},
   itemsByThread: emptyItems,
   maxItemsPerThread: CHAT_SCROLLBACK_DEFAULT,
   threadsByWorkspace: {},
@@ -215,11 +248,36 @@ const threadSliceReducers: ThreadSliceReducer[] = [
 ];
 
 export function threadReducer(state: ThreadState, action: ThreadAction): ThreadState {
+  if (
+    (action.type === "historyStart" ||
+      action.type === "ensureThread" ||
+      action.type === "upsertItem" ||
+      action.type === "appendAgentDelta" ||
+      action.type === "completeAgentMessage") &&
+    !state.itemWorkspaceByThread[action.threadId]
+  ) {
+    state = {
+      ...state,
+      itemWorkspaceByThread: {
+        ...state.itemWorkspaceByThread,
+        [action.threadId]: action.workspaceId,
+      },
+    };
+  }
+  switch (action.type) {
+    case "historyCreated":
+    case "historyStart":
+    case "historyCancel":
+    case "historyFailed":
+    case "historyPage":
+    case "historyReset":
+      return reduceHistory(state, action);
+  }
   for (const reduceSlice of threadSliceReducers) {
     const nextState = reduceSlice(state, action);
     if (nextState !== state) {
-      return nextState;
+      return trackHistoryChanges(state, nextState, action);
     }
   }
-  return state;
+  return trackHistoryChanges(state, state, action);
 }

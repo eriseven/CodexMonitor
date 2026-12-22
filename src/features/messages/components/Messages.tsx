@@ -21,6 +21,7 @@ import {
   UserInputRow,
   WorkingIndicator,
 } from "./MessageRows";
+import type { HistoryView } from "./useMessageScroll";
 import { useMessagesViewState } from "./useMessagesViewState";
 
 type MessagesProps = {
@@ -29,6 +30,8 @@ type MessagesProps = {
   workspaceId?: string | null;
   isThinking: boolean;
   isLoadingMessages?: boolean;
+  history?: HistoryView;
+  onLoadOlderMessages?: () => void;
   processingStartedAt?: number | null;
   lastDurationMs?: number | null;
   showPollingFetchStatus?: boolean;
@@ -49,12 +52,53 @@ type MessagesProps = {
   onQuoteMessage?: (text: string) => void;
 };
 
+function HistoryControl({ history, onLoad }: { history: HistoryView; onLoad: () => void }) {
+  if (history.loading) {
+    return (
+      <span role="status">
+        {history.loading === "older" ? "Loading earlier messages…" : "Refreshing messages…"}
+      </span>
+    );
+  }
+  if (history.error) {
+    return (
+      <>
+        <span role="alert">
+          {history.error === "older"
+            ? "Couldn’t load earlier messages."
+            : "Couldn’t load history."}
+        </span>
+        <button type="button" className="ghost" onClick={onLoad}>
+          Retry
+        </button>
+      </>
+    );
+  }
+  if (history.limited) {
+    return (
+      <span>
+        History limit reached. Increase scrollback in Settings → Display to load more.
+      </span>
+    );
+  }
+  if (history.restart || history.nextCursor) {
+    return (
+      <button type="button" className="ghost" onClick={onLoad}>
+        {history.restart ? "Reload history" : "Load earlier messages"}
+      </button>
+    );
+  }
+  return <span>Beginning of conversation</span>;
+}
+
 export const Messages = memo(function Messages({
   items,
   threadId,
   workspaceId = null,
   isThinking,
   isLoadingMessages = false,
+  history,
+  onLoadOlderMessages,
   processingStartedAt = null,
   lastDurationMs = null,
   showPollingFetchStatus = false,
@@ -107,6 +151,7 @@ export const Messages = memo(function Messages({
     containerRef,
     updateAutoScroll,
     requestAutoScroll,
+    requestHistory,
     expandedItems,
     toggleExpanded,
     collapsedToolGroups,
@@ -122,6 +167,9 @@ export const Messages = memo(function Messages({
   } = useMessagesViewState({
     items,
     threadId,
+    workspaceId,
+    history,
+    onLoadOlderMessages,
     isThinking,
     activeUserInputRequestId,
     hasVisibleUserInputRequest,
@@ -238,6 +286,13 @@ export const Messages = memo(function Messages({
       onScroll={updateAutoScroll}
     >
       <div className="messages-inner">
+        {history &&
+          onLoadOlderMessages &&
+          (items.length > 0 || history.error || history.nextCursor || history.restart) && (
+            <div className="messages-history">
+              <HistoryControl history={history} onLoad={requestHistory} />
+            </div>
+          )}
         {groupedItems.map((entry) => {
           if (entry.kind === "toolGroup") {
             const { group } = entry;
@@ -292,7 +347,7 @@ export const Messages = memo(function Messages({
           showPollingFetchStatus={showPollingFetchStatus}
           pollingIntervalMs={pollingIntervalMs}
         />
-        {!items.length && !userInputNode && !isThinking && !isLoadingMessages && (
+        {!items.length && !userInputNode && !isThinking && !isLoadingMessages && !history?.error && !history?.nextCursor && !history?.restart && (
           <div className="empty messages-empty">
             {threadId ? "Send a prompt to the agent." : "Send a prompt to start a new agent."}
           </div>

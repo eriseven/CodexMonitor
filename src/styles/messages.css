@@ -27,6 +27,22 @@
   gap: 14px;
 }
 
+.messages-history {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 30px;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.messages-history .ghost {
+  font-size: inherit;
+  padding: 5px 10px;
+}
+
 .messages-empty {
   padding: 20px 22px;
   border-radius: 18px;

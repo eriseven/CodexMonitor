@@ -7,6 +7,9 @@ import { useThreadRows } from "@app/hooks/useThreadRows";
 import {
   archiveThread,
   interruptTurn,
+  listThreadTurns,
+  listThreadItems,
+  forkThread,
   listThreads,
   readThread,
   respondToServerRequest,
@@ -40,6 +43,9 @@ vi.mock("@services/tauri", () => ({
   steerTurn: vi.fn(),
   startReview: vi.fn(),
   startThread: vi.fn(),
+  listThreadTurns: vi.fn(),
+  listThreadItems: vi.fn(),
+  forkThread: vi.fn(),
   listThreads: vi.fn(),
   resumeThread: vi.fn(),
   readThread: vi.fn(),
@@ -66,6 +72,13 @@ describe("useThreads UX integration", () => {
     handlers = null;
     localStorage.clear();
     vi.clearAllMocks();
+    vi.mocked(resumeThread).mockReset();
+    vi.mocked(listThreadTurns)
+      .mockReset()
+      .mockResolvedValue({ result: { data: [], nextCursor: null } });
+    vi.mocked(listThreadItems)
+      .mockReset()
+      .mockResolvedValue({ result: { data: [], nextCursor: null } });
     now = 1000;
     nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now++);
   });
@@ -223,14 +236,374 @@ describe("useThreads UX integration", () => {
     expect(result.current.userInputRequests).toHaveLength(0);
   });
 
-  it("resumes selected threads when no local items exist", async () => {
-    vi.mocked(resumeThread).mockResolvedValue({
+  function deferred() {
+    let resolve!: (value: unknown) => void;
+    const promise = new Promise<unknown>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  function message(id: string, text = id) {
+    return { turnId: "turn", item: { type: "agentMessage", id, text } };
+  }
+
+  function page(ids: string[], nextCursor: string | null = null) {
+    return {
+      result: { data: ids.map((id) => message(id)), nextCursor, backwardsCursor: "wrong" },
+    };
+  }
+
+  function mockHistory() {
+    vi.mocked(resumeThread).mockImplementation(async (_ws, id) => ({
       result: {
-        thread: {
-          id: "thread-2",
-          preview: "Remote preview",
-          updated_at: 9999,
-          turns: [
+        thread: { id, turns: [], historyMode: "paginated" },
+        turnsBackwardsCursor: "turn-anchor",
+        itemsBackwardsCursor: "item-anchor",
+      },
+    }));
+    const hook = renderHook(
+      (activeWorkspace) => useThreads({ activeWorkspace, onWorkspaceConnected: vi.fn() }),
+      { initialProps: workspace },
+    );
+    const select = async (threadId: string) => {
+      await act(async () => hook.result.current.setActiveThreadId(threadId));
+    };
+    return { ...hook, select };
+  }
+
+  it("limits first paint to 3 requests and deduplicates a busy thread's older page", async () => {
+    const { result, select } = mockHistory();
+    vi.mocked(listThreadTurns).mockResolvedValueOnce({
+      result: {
+        data: [{ id: "busy", status: "inProgress", items: [], itemsView: "notLoaded" }],
+      },
+    });
+    vi.mocked(listThreadItems).mockResolvedValueOnce(page(["c", "b"], "older"));
+    await select("t");
+    expect(resumeThread).toHaveBeenCalledTimes(1);
+    expect(listThreadTurns).toHaveBeenCalledExactlyOnceWith(
+      "ws-1",
+      "t",
+      "turn-anchor",
+      "notLoaded",
+    );
+    expect(listThreadItems).toHaveBeenCalledExactlyOnceWith("ws-1", "t", "item-anchor");
+    expect(result.current.activeTurnIdByThread.t).toBe("busy");
+    const response = deferred();
+    vi.mocked(listThreadItems).mockReturnValueOnce(response.promise);
+    await act(async () => {
+      void result.current.loadOlderMessages();
+      void result.current.loadOlderMessages();
+      handlers?.onAgentMessageDelta?.({
+        workspaceId: "ws-1",
+        threadId: "t",
+        itemId: "d",
+        delta: "live",
+      });
+    });
+    expect(listThreadItems).toHaveBeenCalledTimes(2);
+    expect(listThreadItems).toHaveBeenLastCalledWith("ws-1", "t", "older");
+    await act(async () => response.resolve(page(["b", "a"])));
+    expect(result.current.activeItems.map((item) => item.id)).toEqual(["a", "b", "c", "d"]);
+    expect(result.current.activeTurnIdByThread.t).toBe("busy");
+    await act(async () => {
+      await result.current.interruptTurn();
+    });
+    expect(interruptTurn).toHaveBeenCalledWith("ws-1", "t", "busy");
+  });
+
+  it("keeps rows and the failed cursor, discards stale pages and honors live completions on refresh", async () => {
+    const { result, select } = mockHistory();
+    vi.mocked(listThreadItems)
+      .mockResolvedValueOnce(page(["b", "a"], "older"))
+      .mockResolvedValueOnce({ error: { code: 401 } });
+    await select("t");
+    await act(async () => {
+      await result.current.loadOlderMessages();
+    });
+    expect(result.current.activeHistory).toMatchObject({
+      error: "older",
+      nextCursor: "older",
+    });
+    const old = deferred();
+    const fresh = deferred();
+    vi.mocked(listThreadItems)
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(fresh.promise);
+    await act(async () => {
+      void result.current.loadOlderMessages();
+    });
+    expect(listThreadItems).toHaveBeenLastCalledWith("ws-1", "t", "older");
+    await act(async () => {
+      void result.current.refreshThread("ws-1", "t");
+    });
+    expect(result.current.activeItems.map((i) => i.id)).toEqual(["a", "b"]);
+    await act(async () => {
+      handlers?.onTurnStarted?.("ws-1", "t", "current");
+      handlers?.onAgentMessageCompleted?.({
+        workspaceId: "ws-1",
+        threadId: "t",
+        itemId: "live",
+        text: "done",
+      });
+      fresh.resolve(page(["live", "new"], "newer-cursor"));
+    });
+    await act(async () => old.resolve(page(["wrong"])));
+    expect(result.current.activeItems.map((i) => i.id)).toEqual(["new", "live"]);
+    expect(result.current.activeItems[1]).toMatchObject({ text: "done" });
+    expect(result.current.activeTurnIdByThread.t).toBe("current");
+    expect(result.current.activeHistory?.nextCursor).toBe("newer-cursor");
+    vi.mocked(listThreadItems).mockRejectedValueOnce(new Error("timeout"));
+    await act(async () => {
+      await result.current.refreshThread("ws-1", "t");
+    });
+    expect(result.current.activeHistory?.error).toBe("initial");
+    expect(result.current.activeItems.map((i) => i.id)).toEqual(["new", "live"]);
+    vi.mocked(listThreadItems).mockResolvedValueOnce(page([]));
+    await act(async () => {
+      await result.current.loadOlderMessages();
+    });
+    expect(result.current.activeHistory?.error).toBeUndefined();
+    expect(result.current.activeItems).toEqual([]);
+  });
+
+  it("discards delayed selection, disconnect and archive responses across workspace switches", async () => {
+    const { result, select, rerender } = mockHistory();
+    const late = deferred();
+    vi.mocked(listThreadItems)
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce(page(["b"]))
+      .mockResolvedValueOnce(page(["a"], "old"));
+    await select("A");
+    await select("B");
+    expect(result.current.activeItems[0].id).toBe("b");
+    await select("A");
+    await act(async () => late.resolve(page(["stale"])));
+    expect(result.current.activeItems[0].id).toBe("a");
+    const pending = deferred();
+    vi.mocked(listThreadItems)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(page(["other"]));
+    await act(async () => {
+      void result.current.loadOlderMessages();
+    });
+    rerender({ ...workspace, id: "ws-2" });
+    await select("C");
+    await act(async () => pending.resolve(page(["wrong"])));
+    expect(result.current.activeItems.map((i) => i.id)).toEqual(["other"]);
+    await act(async () => rerender(workspace));
+    expect(result.current.activeItems.map((i) => i.id)).toEqual(["a"]);
+    const lost = deferred();
+    vi.mocked(listThreadItems)
+      .mockReturnValueOnce(lost.promise)
+      .mockResolvedValueOnce(page(["reconnected"], "x"));
+    await act(async () => {
+      void result.current.loadOlderMessages();
+    });
+    act(() => handlers?.onRequestsInvalidated?.("ws-1"));
+    await act(async () => {
+      await result.current.loadOlderMessages();
+    });
+    await act(async () => lost.resolve(page(["lost"])));
+    expect(result.current.activeItems.map((i) => i.id)).toEqual(["reconnected"]);
+    const archived = deferred();
+    vi.mocked(listThreadItems).mockReturnValueOnce(archived.promise);
+    await act(async () => {
+      void result.current.refreshThread("ws-1", "A");
+    });
+    act(() => handlers?.onThreadArchived?.("ws-1", "A"));
+    await act(async () => archived.resolve(page(["archived"])));
+    expect(result.current.threadsByWorkspace["ws-1"].some((t) => t.id === "A")).toBe(false);
+  });
+
+  it("isolates history and live rows for the same thread ID in different workspaces", async () => {
+    const { result, select, rerender } = mockHistory();
+    vi.mocked(listThreadItems)
+      .mockResolvedValueOnce(page(["first"], "first-cursor"))
+      .mockResolvedValueOnce(page(["second"], "second-cursor"));
+    await select("shared");
+    rerender({ ...workspace, id: "ws-2" });
+    await select("shared");
+    expect(result.current.activeItems.map((i) => i.id)).toEqual(["second"]);
+    expect(result.current.activeHistory?.nextCursor).toBe("second-cursor");
+    act(() =>
+      handlers?.onAgentMessageCompleted?.({
+        workspaceId: "ws-1",
+        threadId: "shared",
+        itemId: "from-first",
+        text: "live",
+      }),
+    );
+    expect(result.current.activeItems.map((i) => i.id)).toEqual(["second"]);
+    await act(async () => rerender(workspace));
+    expect(result.current.activeHistory?.nextCursor).toBe("first-cursor");
+    expect(result.current.activeItems.map((i) => i.id)).toEqual(["first", "from-first"]);
+  });
+
+  it("sticks to legacy after unsupported items and retries an interrupted first read", async () => {
+    const { result, select } = mockHistory();
+    vi.mocked(listThreadItems).mockResolvedValueOnce({ error: { code: -32601 } });
+    vi.mocked(listThreadTurns)
+      .mockResolvedValueOnce({ result: { data: [] } })
+      .mockRejectedValueOnce(new Error("timeout"))
+      .mockResolvedValueOnce({
+        result: { data: [{ id: "2", items: [message("b").item] }], nextCursor: "older-turn" },
+      })
+      .mockResolvedValueOnce({ result: { data: [{ id: "1", items: [message("a").item] }] } });
+    await select("legacy");
+    expect(result.current.activeHistory?.error).toBe("initial");
+    await act(async () => {
+      await result.current.loadOlderMessages();
+    });
+    await act(async () => {
+      await result.current.loadOlderMessages();
+    });
+    expect(listThreadItems).toHaveBeenCalledTimes(1);
+    expect(listThreadTurns).toHaveBeenLastCalledWith("ws-1", "legacy", "older-turn", "full");
+    expect(result.current.activeItems.map((i) => i.id)).toEqual(["a", "b"]);
+  });
+
+  it("stops after 200 and rebuilds a fresh cursor chain when switching to unlimited", async () => {
+    vi.mocked(resumeThread).mockResolvedValue({ result: { thread: { id: "t", turns: [] } } });
+    const { result, rerender } = renderHook(
+      (limit: number | null) =>
+        useThreads({
+          activeWorkspace: workspace,
+          onWorkspaceConnected: vi.fn(),
+          chatHistoryScrollbackItems: limit,
+        }),
+      { initialProps: 200 as number | null },
+    );
+    const ids = Array.from({ length: 269 }, (_, n) => String(269 - n));
+    vi.mocked(listThreadItems).mockImplementation(async (_ws, _id, cursor) => {
+      const start = cursor ? Number(cursor) : 0;
+      return page(
+        ids.slice(start, start + 50),
+        start + 50 < ids.length ? String(start + 50) : null,
+      );
+    });
+    await act(async () => result.current.setActiveThreadId("t"));
+    expect(listThreadItems).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 6; i++)
+      await act(async () => {
+        await result.current.loadOlderMessages();
+      });
+    expect(listThreadItems).toHaveBeenCalledTimes(4);
+    expect(result.current.activeHistory?.limited).toBe(true);
+    expect(result.current.activeItems.map((i) => i.id)).toEqual(ids.slice(0, 200).reverse());
+    rerender(null);
+    for (let i = 0; i < 7; i++)
+      await act(async () => {
+        await result.current.loadOlderMessages();
+      });
+    expect(listThreadItems).toHaveBeenCalledTimes(10);
+    expect(result.current.activeItems.map((i) => i.id)).toEqual([...ids].reverse());
+    expect(result.current.activeHistory?.limited).toBe(false);
+  });
+
+  it("does not query a fresh, unmaterialized thread before its first prompt", async () => {
+    const { result, select } = mockHistory();
+    vi.mocked(startThread).mockResolvedValueOnce({
+      result: { thread: { id: "fresh", turns: [] } },
+    });
+    vi.mocked(sendUserMessageService).mockResolvedValueOnce({
+      result: { turn: { id: "turn" } },
+    });
+    await act(async () => {
+      await result.current.startThread();
+    });
+    await select("fresh");
+    await act(async () => {
+      await result.current.sendUserMessage("first");
+    });
+    expect(sendUserMessageService).toHaveBeenCalledTimes(1);
+    expect(resumeThread).not.toHaveBeenCalled();
+    expect(listThreadTurns).not.toHaveBeenCalled();
+    expect(listThreadItems).not.toHaveBeenCalled();
+  });
+
+  it("keeps a live turn interruptible if a delta arrives before initial headers", async () => {
+    const { result, select } = mockHistory();
+    const body = deferred();
+    vi.mocked(listThreadItems).mockReturnValueOnce(body.promise);
+    vi.mocked(listThreadTurns).mockResolvedValueOnce({
+      result: { data: [{ id: "busy", status: "inProgress" }] },
+    });
+    await select("t");
+    await act(async () => {
+      handlers?.onAgentMessageDelta?.({
+        workspaceId: "ws-1",
+        threadId: "t",
+        turnId: "busy",
+        itemId: "live",
+        delta: " world",
+      });
+      body.resolve({
+        result: { data: [{ turnId: "busy", item: message("live", "hello").item }] },
+      });
+    });
+    expect(result.current.activeTurnIdByThread.t).toBe("busy");
+    expect(result.current.activeItems[0]).toMatchObject({
+      turnId: "busy",
+      text: "hello world",
+    });
+  });
+
+  it("invalidates reads on close and cannot resurrect a hidden thread", async () => {
+    const { result, select } = mockHistory();
+    const late = deferred();
+    vi.mocked(listThreadItems)
+      .mockResolvedValueOnce(page(["current"], "a"))
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce(page(["resumed"], "b"));
+    await select("t");
+    await act(async () => {
+      void result.current.loadOlderMessages();
+    });
+    act(() => handlers?.onThreadClosed?.("ws-1", "t"));
+    await act(async () => late.resolve(page(["stale"])));
+    expect(result.current.activeItems.map((i) => i.id)).toEqual(["current"]);
+    await select("t");
+    expect(result.current.activeItems.map((i) => i.id)).toEqual(["resumed"]);
+    act(() => result.current.resetWorkspaceThreads("ws-1"));
+    expect(result.current.activeHistory?.restart).toBe(true);
+    const hidden = deferred();
+    vi.mocked(resumeThread).mockReturnValueOnce(hidden.promise);
+    await act(async () => {
+      void result.current.loadOlderMessages();
+    });
+    act(() => handlers?.onBackgroundThreadAction?.("ws-1", "t", "hide"));
+    await act(async () => hidden.resolve({ result: { thread: { id: "t", turns: [] } } }));
+    expect(result.current.threadsByWorkspace["ws-1"].some((t) => t.id === "t")).toBe(false);
+    expect(listThreadItems).toHaveBeenCalledTimes(3);
+  });
+
+  it("hydrates a fork from its own newest page and only retries the child", async () => {
+    const { result } = mockHistory();
+    vi.mocked(forkThread).mockResolvedValue({
+      result: { thread: { id: "child", turns: [] } },
+    });
+    vi.mocked(listThreadItems)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(page(["forked"]));
+    await act(async () => {
+      await result.current.forkThreadForWorkspace("ws-1", "parent");
+    });
+    expect(result.current.activeThreadId).toBe("child");
+    expect(result.current.activeHistory?.error).toBe("initial");
+    expect(listThreadItems).toHaveBeenCalledWith("ws-1", "child", null);
+    expect(resumeThread).not.toHaveBeenCalled();
+    await act(async () => {
+      await result.current.loadOlderMessages();
+    });
+    expect(forkThread).toHaveBeenCalledTimes(1);
+    expect(resumeThread).toHaveBeenCalledExactlyOnceWith("ws-1", "child");
+    expect(result.current.activeItems[0].id).toBe("forked");
+  });
+
+  it("resumes selected threads when no local items exist", async () => {
+    vi.mocked(listThreadTurns).mockResolvedValueOnce({ result: { data: [
             {
               items: [
                 {
@@ -249,7 +622,15 @@ describe("useThreads UX integration", () => {
                 },
               ],
             },
-          ],
+          ] } });
+    vi.mocked(resumeThread).mockResolvedValue({
+      result: {
+        thread: {
+          id: "thread-2",
+          preview: "Remote preview",
+          updated_at: 9999,
+          historyMode: "legacy",
+          turns: [],
         },
       },
     });
@@ -587,17 +968,23 @@ describe("useThreads UX integration", () => {
           },
     );
 
+    vi.mocked(listThreadTurns).mockResolvedValueOnce({
+      result: {
+        data: [
+          {
+            items,
+          },
+        ],
+      },
+    });
     vi.mocked(resumeThread).mockResolvedValue({
       result: {
         thread: {
           id: "thread-scrollback",
           preview: "Remote preview",
           updated_at: 9999,
-          turns: [
-            {
-              items,
-            },
-          ],
+          historyMode: "legacy",
+          turns: [],
         },
       },
     });

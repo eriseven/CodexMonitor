@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback } from "react";
 import type { Dispatch, MutableRefObject } from "react";
 import type {
   DebugEntry,
@@ -11,7 +11,6 @@ import {
   forkThread as forkThreadService,
   listThreads as listThreadsService,
   listWorkspaces as listWorkspacesService,
-  resumeThread as resumeThreadService,
   startThread as startThreadService,
 } from "@services/tauri";
 import {
@@ -29,12 +28,13 @@ import {
 } from "@threads/utils/threadRpc";
 import { saveThreadActivity } from "@threads/utils/threadStorage";
 import {
-  buildResumeHydrationPlan,
   buildWorkspacePathLookup,
   buildWorkspaceThreadListState,
   getThreadListNextCursor,
   resolveWorkspaceIdForThreadPath,
 } from "@threads/utils/threadActionHelpers";
+import { useThreadHistory } from "./useThreadHistory";
+import { historyKey, historyResult } from "./threadHistory";
 import type { ThreadAction, ThreadState } from "./useThreadsReducer";
 
 const THREAD_LIST_TARGET_COUNT = 20;
@@ -45,7 +45,8 @@ const THREAD_LIST_CURSOR_PAGE_START = "__codex_monitor_page_start__";
 
 type UseThreadActionsOptions = {
   dispatch: Dispatch<ThreadAction>;
-  itemsByThread: ThreadState["itemsByThread"];
+  itemWorkspaceByThread: ThreadState["itemWorkspaceByThread"];
+  historyByThread: ThreadState["historyByThread"];
   threadsByWorkspace: ThreadState["threadsByWorkspace"];
   activeThreadIdByWorkspace: ThreadState["activeThreadIdByWorkspace"];
   activeTurnIdByThread: ThreadState["activeTurnIdByThread"];
@@ -57,7 +58,6 @@ type UseThreadActionsOptions = {
   getCustomName: (workspaceId: string, threadId: string) => string | undefined;
   threadActivityRef: MutableRefObject<Record<string, Record<string, number>>>;
   loadedThreadsRef: MutableRefObject<Record<string, boolean>>;
-  replaceOnResumeRef: MutableRefObject<Record<string, boolean>>;
   applyCollabThreadLinksFromThread: (
     workspaceId: string,
     threadId: string,
@@ -74,7 +74,8 @@ type UseThreadActionsOptions = {
 
 export function useThreadActions({
   dispatch,
-  itemsByThread,
+  itemWorkspaceByThread,
+  historyByThread,
   threadsByWorkspace,
   activeThreadIdByWorkspace,
   activeTurnIdByThread,
@@ -86,18 +87,11 @@ export function useThreadActions({
   getCustomName,
   threadActivityRef,
   loadedThreadsRef,
-  replaceOnResumeRef,
   applyCollabThreadLinksFromThread,
   updateThreadParent,
   onSubagentThreadDetected,
   onThreadCodexMetadataDetected,
 }: UseThreadActionsOptions) {
-  const resumeInFlightByThreadRef = useRef<Record<string, number>>({});
-  const threadStatusByIdRef = useRef(threadStatusById);
-  const activeTurnIdByThreadRef = useRef(activeTurnIdByThread);
-  threadStatusByIdRef.current = threadStatusById;
-  activeTurnIdByThreadRef.current = activeTurnIdByThread;
-
   const applyThreadMetadata = useCallback(
     (
       workspaceId: string,
@@ -169,7 +163,8 @@ export function useThreadActions({
           if (shouldActivate) {
             dispatch({ type: "setActiveThreadId", workspaceId, threadId });
           }
-          loadedThreadsRef.current[threadId] = true;
+          dispatch({ type: "historyCreated", workspaceId, threadId });
+          loadedThreadsRef.current[historyKey(workspaceId, threadId)] = true;
           return threadId;
         }
         return null;
@@ -187,169 +182,24 @@ export function useThreadActions({
     [dispatch, extractThreadId, loadedThreadsRef, onDebug],
   );
 
-  const resumeThreadForWorkspace = useCallback(
-    async (
-      workspaceId: string,
-      threadId: string,
-      force = false,
-      replaceLocal = false,
-    ) => {
-      if (!threadId) {
-        return null;
-      }
-      if (!force && loadedThreadsRef.current[threadId]) {
-        return threadId;
-      }
-      const status = threadStatusByIdRef.current[threadId];
-      if (status?.isProcessing && loadedThreadsRef.current[threadId] && !force) {
-        onDebug?.({
-          id: `${Date.now()}-client-thread-resume-skipped`,
-          timestamp: Date.now(),
-          source: "client",
-          label: "thread/resume skipped",
-          payload: { workspaceId, threadId, reason: "active-turn" },
-        });
-        return threadId;
-      }
-      onDebug?.({
-        id: `${Date.now()}-client-thread-resume`,
-        timestamp: Date.now(),
-        source: "client",
-        label: "thread/resume",
-        payload: { workspaceId, threadId },
-      });
-      const inFlightCount =
-        (resumeInFlightByThreadRef.current[threadId] ?? 0) + 1;
-      resumeInFlightByThreadRef.current[threadId] = inFlightCount;
-      if (inFlightCount === 1) {
-        dispatch({ type: "setThreadResumeLoading", threadId, isLoading: true });
-      }
-      try {
-        const response =
-          (await resumeThreadService(workspaceId, threadId)) as
-            | Record<string, unknown>
-            | null;
-        onDebug?.({
-          id: `${Date.now()}-server-thread-resume`,
-          timestamp: Date.now(),
-          source: "server",
-          label: "thread/resume response",
-          payload: response,
-        });
-        const thread = extractThreadFromResponse(response);
-        if (thread) {
-          dispatch({ type: "ensureThread", workspaceId, threadId });
-          applyThreadMetadata(workspaceId, threadId, thread, {
-            notifySubagent: true,
-          });
-          applyCollabThreadLinksFromThread(workspaceId, threadId, thread);
-          const localItems = itemsByThread[threadId] ?? [];
-          const shouldReplace =
-            replaceLocal || replaceOnResumeRef.current[threadId] === true;
-          if (shouldReplace) {
-            replaceOnResumeRef.current[threadId] = false;
-          }
-          const hydrationPlan = buildResumeHydrationPlan({
-            thread,
-            workspaceId,
-            threadId,
-            replaceLocal: shouldReplace,
-            localItems,
-            localStatus: threadStatusByIdRef.current[threadId],
-            localActiveTurnId: activeTurnIdByThreadRef.current[threadId] ?? null,
-            getCustomName,
-          });
-          if (!hydrationPlan.shouldHydrate) {
-            loadedThreadsRef.current[threadId] = true;
-            return threadId;
-          }
-          if (hydrationPlan.keepLocalProcessing) {
-            onDebug?.({
-              id: `${Date.now()}-client-thread-resume-keep-processing`,
-              timestamp: Date.now(),
-              source: "client",
-              label: "thread/resume keep-processing",
-              payload: { workspaceId, threadId },
-            });
-          }
-          dispatch({
-            type: "markProcessing",
-            threadId,
-            isProcessing: hydrationPlan.shouldMarkProcessing,
-            timestamp: hydrationPlan.processingTimestamp,
-          });
-          dispatch({
-            type: "setActiveTurnId",
-            threadId,
-            turnId: hydrationPlan.resumedActiveTurnId,
-          });
-          dispatch({
-            type: "markReviewing",
-            threadId,
-            isReviewing: hydrationPlan.reviewing,
-          });
-          if (hydrationPlan.mergedItems.length > 0) {
-            dispatch({
-              type: "setThreadItems",
-              threadId,
-              items: hydrationPlan.mergedItems,
-            });
-          }
-          if (hydrationPlan.threadName) {
-            dispatch({
-              type: "setThreadName",
-              workspaceId,
-              threadId,
-              name: hydrationPlan.threadName,
-            });
-          }
-          if (
-            hydrationPlan.lastMessageText &&
-            hydrationPlan.lastMessageTimestamp !== null
-          ) {
-            dispatchPreviewMessage(
-              threadId,
-              hydrationPlan.lastMessageText,
-              hydrationPlan.lastMessageTimestamp,
-            );
-          }
-        }
-        loadedThreadsRef.current[threadId] = true;
-        return threadId;
-      } catch (error) {
-        onDebug?.({
-          id: `${Date.now()}-client-thread-resume-error`,
-          timestamp: Date.now(),
-          source: "error",
-          label: "thread/resume error",
-          payload: error instanceof Error ? error.message : String(error),
-        });
-        return null;
-      } finally {
-        const nextCount = Math.max(
-          0,
-          (resumeInFlightByThreadRef.current[threadId] ?? 1) - 1,
-        );
-        if (nextCount === 0) {
-          delete resumeInFlightByThreadRef.current[threadId];
-          dispatch({ type: "setThreadResumeLoading", threadId, isLoading: false });
-        } else {
-          resumeInFlightByThreadRef.current[threadId] = nextCount;
-        }
-      }
-    },
-    [
-      applyThreadMetadata,
-      applyCollabThreadLinksFromThread,
-      dispatchPreviewMessage,
-      dispatch,
-      getCustomName,
-      itemsByThread,
-      loadedThreadsRef,
-      onDebug,
-      replaceOnResumeRef,
-    ],
-  );
+  const {
+    resumeThreadForWorkspace,
+    refreshThread,
+    loadOlderHistory,
+    invalidateHistory,
+    cancelHistory,
+  } = useThreadHistory({
+    dispatch,
+    loadedThreadsRef,
+    itemWorkspaceByThread,
+    historyByThread,
+    threadStatusById,
+    activeTurnIdByThread,
+    getCustomName,
+    applyThreadMetadata,
+    applyCollabThreadLinksFromThread,
+    onDebug,
+  });
 
   const forkThreadForWorkspace = useCallback(
     async (
@@ -377,7 +227,7 @@ export function useThreadActions({
           label: "thread/fork response",
           payload: response,
         });
-        const forkedThreadId = extractThreadId(response);
+        const forkedThreadId = extractThreadId(historyResult(response));
         if (!forkedThreadId) {
           return null;
         }
@@ -389,8 +239,7 @@ export function useThreadActions({
             threadId: forkedThreadId,
           });
         }
-        loadedThreadsRef.current[forkedThreadId] = false;
-        await resumeThreadForWorkspace(workspaceId, forkedThreadId, true, true);
+        await resumeThreadForWorkspace(workspaceId, forkedThreadId, true, response);
         return forkedThreadId;
       } catch (error) {
         onDebug?.({
@@ -406,37 +255,14 @@ export function useThreadActions({
     [
       dispatch,
       extractThreadId,
-      loadedThreadsRef,
       onDebug,
       resumeThreadForWorkspace,
     ],
   );
 
-  const refreshThread = useCallback(
-    async (workspaceId: string, threadId: string) => {
-      if (!threadId) {
-        return null;
-      }
-      replaceOnResumeRef.current[threadId] = true;
-      return resumeThreadForWorkspace(workspaceId, threadId, true, true);
-    },
-    [replaceOnResumeRef, resumeThreadForWorkspace],
-  );
-
   const resetWorkspaceThreads = useCallback(
-    (workspaceId: string) => {
-      const threadIds = new Set<string>();
-      const list = threadsByWorkspace[workspaceId] ?? [];
-      list.forEach((thread) => threadIds.add(thread.id));
-      const activeThread = activeThreadIdByWorkspace[workspaceId];
-      if (activeThread) {
-        threadIds.add(activeThread);
-      }
-      threadIds.forEach((threadId) => {
-        loadedThreadsRef.current[threadId] = false;
-      });
-    },
-    [activeThreadIdByWorkspace, loadedThreadsRef, threadsByWorkspace],
+    (workspaceId: string) => invalidateHistory(workspaceId, undefined, "restart"),
+    [invalidateHistory],
   );
 
   const buildThreadSummary = useCallback(
@@ -865,6 +691,9 @@ export function useThreadActions({
     forkThreadForWorkspace,
     resumeThreadForWorkspace,
     refreshThread,
+    loadOlderHistory,
+    invalidateHistory,
+    cancelHistory,
     resetWorkspaceThreads,
     listThreadsForWorkspaces,
     listThreadsForWorkspace,

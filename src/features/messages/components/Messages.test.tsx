@@ -1281,6 +1281,116 @@ describe("Messages", () => {
     });
   });
 
+  const historyProps = {
+    threadId: "thread",
+    workspaceId: "w",
+    isThinking: false,
+    openTargets: [],
+    selectedOpenAppId: "",
+    history: { generation: 1, nextCursor: "older" },
+  };
+  const row = (id: string): ConversationItem => ({
+    kind: "message",
+    id,
+    text: id,
+    role: "assistant",
+  });
+
+  it("loads once on upward movement, anchors across regrouping and simultaneous live writes, then follows at bottom", () => {
+    const onLoadOlderMessages = vi.fn();
+    const props = { ...historyProps, onLoadOlderMessages, items: [row("one"), row("two")] };
+    const { container, rerender } = render(<Messages {...props} />);
+    const node = container.querySelector(".messages") as HTMLElement;
+    let height = 900;
+    Object.defineProperties(node, {
+      clientHeight: { value: 300 },
+      scrollHeight: { get: () => height },
+    });
+    node.scrollTop = 450;
+    fireEvent.scroll(node);
+    expect(onLoadOlderMessages).not.toHaveBeenCalled();
+    let top = 80;
+    const second = node.querySelector('[data-history-id="two"]') as HTMLElement;
+    vi.spyOn(second, "getBoundingClientRect").mockImplementation(
+      () => new DOMRect(0, top, 200, 60),
+    );
+    const first = node.querySelector('[data-history-id="one"]') as HTMLElement;
+    vi.spyOn(first, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -10, 200, 60));
+    node.scrollTop = 40;
+    fireEvent.scroll(node);
+    fireEvent.scroll(node);
+    expect(onLoadOlderMessages).toHaveBeenCalledTimes(1);
+    rerender(
+      <Messages {...props} history={{ ...props.history, generation: 2, loading: "older" }} />,
+    );
+    expect(screen.getByText("Loading earlier messages…")).toBeTruthy();
+    top += 210;
+    height += 310;
+    const next = {
+      ...props,
+      items: [row("older"), row("two"), row("live")],
+      history: { generation: 2, nextCursor: "another" },
+    };
+    rerender(<Messages {...next} />);
+    expect(node.scrollTop).toBe(250);
+    rerender(<Messages {...next} items={[...next.items, row("newer")]} />);
+    expect(node.scrollTop).toBe(250);
+    node.scrollTop = height - 300;
+    fireEvent.scroll(node);
+    height += 200;
+    rerender(<Messages {...next} items={[...next.items, row("latest")]} />);
+    expect(node.scrollTop).toBe(height);
+    expect(onLoadOlderMessages).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows manual paging on a short viewport without automatically draining it", () => {
+    const onLoadOlderMessages = vi.fn();
+    const props = { ...historyProps, onLoadOlderMessages, items: [row("one")] };
+    const { rerender } = render(<Messages {...props} />);
+    const button = screen.getByRole("button", { name: "Load earlier messages" });
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    expect(onLoadOlderMessages).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    rerender(
+      <Messages
+        {...props}
+        items={[row("earlier"), row("one")]}
+        history={{ generation: 2, nextCursor: "more" }}
+      />,
+    );
+    expect(onLoadOlderMessages).toHaveBeenCalledTimes(1);
+    rerender(
+      <Messages {...props} history={{ generation: 3, nextCursor: null, limited: true }} />,
+    );
+    expect(screen.getByText(/History limit reached.*Display/)).toBeTruthy();
+    expect(screen.queryByText("Load earlier messages")).toBeNull();
+    rerender(<Messages {...props} history={{ generation: 4, nextCursor: null }} />);
+    expect(screen.getByText("Beginning of conversation")).toBeTruthy();
+  });
+
+  it.each(["initial", "older"] as const)(
+    "offers a retry on %s failure without a misleading empty state",
+    (error) => {
+      const onLoadOlderMessages = vi.fn();
+      render(
+        <Messages
+          {...historyProps}
+          items={error === "initial" ? [] : [row("existing")]}
+          history={{ ...historyProps.history, error }}
+          onLoadOlderMessages={onLoadOlderMessages}
+        />,
+      );
+      expect(screen.getByRole("alert").textContent).toMatch(
+        error === "older" ? /earlier/ : /history/,
+      );
+      expect(screen.queryByText(/Send a prompt/)).toBeNull();
+      if (error === "older") expect(screen.getByText("existing")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(onLoadOlderMessages).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("re-pins to bottom on thread switch even when previous thread was scrolled up", () => {
     const items: ConversationItem[] = [
       {

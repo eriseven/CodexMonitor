@@ -219,6 +219,8 @@ pub fn run() {
             codex::generate_run_metadata,
             codex::generate_agent_description,
             codex::resume_thread,
+            codex::list_thread_turns,
+            codex::list_thread_items,
             codex::read_thread,
             codex::thread_live_subscribe,
             codex::thread_live_unsubscribe,

@@ -32,8 +32,27 @@ export function reduceThreadConfig(state: ThreadState, action: ThreadAction): Th
         }
       }
 
+      const historyByThread = { ...state.historyByThread };
+      for (const [id, history] of Object.entries(historyByThread)) {
+        const length = state.itemsByThread[id]?.length ?? 0;
+        const limited =
+          normalized !== null &&
+          (length > normalized ||
+            (length === normalized && (!!history.nextCursor || history.limited)));
+        if (limited || history.limited) {
+          // A trimmed page cannot safely be continued from its end cursor.
+          historyByThread[id] = {
+            ...history,
+            limited,
+            restart: !limited,
+            nextCursor: null,
+            error: history.error === "older" ? undefined : history.error,
+          };
+        }
+      }
       return {
         ...state,
+        historyByThread,
         maxItemsPerThread: normalized,
         itemsByThread,
       };

@@ -12,6 +12,7 @@ CodexMonitor is a Tauri app for orchestrating multiple Codex agents across local
 
 - Add and persist workspaces, group/sort them, and jump into recent agent activity from the home dashboard.
 - Spawn one `codex app-server` per workspace, resume threads, and track unread/running state.
+- Open a conversation at the latest page. Scroll up or choose **Load earlier messages** to read more. **Settings → Display** retains the newest 200 items by default. Unlimited keeps pages as you load them.
 - Worktree and clone agents for isolated work; worktrees live under the app data directory (legacy `.codex-worktrees` supported).
 - Thread management: pin/rename/archive/copy, per-thread drafts, and stop/interrupt in-flight turns.
 - Optional remote backend (daemon) mode for running Codex on another machine.
@@ -259,6 +260,12 @@ npm run typecheck
 cd src-tauri && cargo check
 ```
 
+To exercise conversation pagination with Codex CLI 0.179.0, run
+`node scripts/probe-thread-history.mjs`. The probe uses a temporary home,
+synthetic conversations and a loopback model. To include the TCP path, build
+`cargo build --locked --bin codex_monitor_daemon` in `src-tauri`, then run
+`node scripts/probe-thread-history.mjs --daemon` from the repository root.
+
 ## Codebase Navigation
 
 For task-oriented file lookup ("if you need X, edit Y"), use:
@@ -312,7 +319,7 @@ Frontend calls live in `src/services/tauri.ts` and map to commands in `src-tauri
 
 - Settings/config/files: `get_app_settings`, `update_app_settings`, `get_codex_config_path`, `get_config_model`, `file_read`, `file_write`, `codex_doctor`, `menu_set_accelerators`.
 - Workspaces/worktrees: `list_workspaces`, `is_workspace_path_dir`, `add_workspace`, `add_clone`, `add_worktree`, `worktree_setup_status`, `worktree_setup_mark_ran`, `rename_worktree`, `rename_worktree_upstream`, `apply_worktree_changes`, `update_workspace_settings`, `remove_workspace`, `remove_worktree`, `connect_workspace`, `list_workspace_files`, `read_workspace_file`, `open_workspace_in`, `get_open_app_icon`.
-- Threads/turns/reviews: `start_thread`, `fork_thread`, `compact_thread`, `list_threads`, `resume_thread`, `archive_thread`, `set_thread_name`, `send_user_message`, `turn_interrupt`, `respond_to_server_request`, `start_review`, `remember_approval_rule`, `get_commit_message_prompt`, `generate_commit_message`, `generate_run_metadata`.
+- Threads/turns/reviews: `start_thread`, `fork_thread`, `compact_thread`, `list_threads`, `list_thread_turns`, `list_thread_items`, `resume_thread`, `archive_thread`, `set_thread_name`, `send_user_message`, `turn_interrupt`, `respond_to_server_request`, `start_review`, `remember_approval_rule`, `get_commit_message_prompt`, `generate_commit_message`, `generate_run_metadata`.
 - Account/models/collaboration: `model_list`, `account_rate_limits`, `account_read`, `skills_list`, `apps_list`, `collaboration_mode_list`, `codex_login`, `codex_login_cancel`, `list_mcp_server_status`.
 - Git/GitHub: `get_git_status`, `list_git_roots`, `get_git_diffs`, `get_git_log`, `get_git_commit_diff`, `get_git_remote`, `stage_git_file`, `stage_git_all`, `unstage_git_file`, `revert_git_file`, `revert_git_all`, `commit_git`, `push_git`, `pull_git`, `fetch_git`, `sync_git`, `list_git_branches`, `checkout_git_branch`, `create_git_branch`, `get_github_issues`, `get_github_pull_requests`, `get_github_pull_request_diff`, `get_github_pull_request_comments`.
 - Prompts: `prompts_list`, `prompts_create`, `prompts_update`, `prompts_delete`, `prompts_move`, `prompts_workspace_dir`, `prompts_global_dir`.

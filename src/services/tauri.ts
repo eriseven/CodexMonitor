@@ -1073,6 +1073,23 @@ export async function resumeThread(workspaceId: string, threadId: string) {
   return invoke<any>("resume_thread", { workspaceId, threadId });
 }
 
+export async function listThreadTurns(
+  workspaceId: string,
+  threadId: string,
+  cursor: string | null,
+  itemsView: "notLoaded" | "full",
+) {
+  return invoke<unknown>("list_thread_turns", { workspaceId, threadId, cursor, itemsView });
+}
+
+export async function listThreadItems(
+  workspaceId: string,
+  threadId: string,
+  cursor: string | null,
+) {
+  return invoke<unknown>("list_thread_items", { workspaceId, threadId, cursor });
+}
+
 export async function readThread(workspaceId: string, threadId: string) {
   return invoke<any>("read_thread", { workspaceId, threadId });
 }

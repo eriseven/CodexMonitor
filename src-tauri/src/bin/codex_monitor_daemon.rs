@@ -692,6 +692,32 @@ impl DaemonState {
         codex_core::resume_thread_core(&self.sessions, workspace_id, thread_id).await
     }
 
+    async fn list_thread_turns(
+        &self,
+        workspace_id: String,
+        thread_id: String,
+        cursor: Option<String>,
+        items_view: codex_core::HistoryItemsView,
+    ) -> Result<Value, String> {
+        codex_core::list_thread_turns_core(
+            &self.sessions,
+            workspace_id,
+            thread_id,
+            cursor,
+            items_view,
+        )
+        .await
+    }
+
+    async fn list_thread_items(
+        &self,
+        workspace_id: String,
+        thread_id: String,
+        cursor: Option<String>,
+    ) -> Result<Value, String> {
+        codex_core::list_thread_items_core(&self.sessions, workspace_id, thread_id, cursor).await
+    }
+
     async fn read_thread(
         &self,
         workspace_id: String,
@@ -1682,6 +1708,54 @@ mod tests {
             workspace_roots: Mutex::new(HashMap::new()),
             owner_workspace_id,
         })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn history_rpc_dispatch_preserves_wire_contracts() {
+        run_async_test(async {
+            let mut state = test_state(&std::env::temp_dir());
+            for (method, wire_method, expected) in [
+                (
+                    "resume_thread",
+                    "thread/resume",
+                    json!({"threadId":"t","excludeTurns":true}),
+                ),
+                (
+                    "fork_thread",
+                    "thread/fork",
+                    json!({"threadId":"t","excludeTurns":true}),
+                ),
+                (
+                    "list_thread_turns",
+                    "thread/turns/list",
+                    json!({"threadId":"t","cursor":"c","sortDirection":"desc","limit":5,"itemsView":"notLoaded"}),
+                ),
+                (
+                    "list_thread_items",
+                    "thread/items/list",
+                    json!({"threadId":"t","cursor":"c","sortDirection":"desc","limit":50}),
+                ),
+            ] {
+                let reply = json!({"error":{"code":-32601,"message":"unsupported"}});
+                let (sessions, _, wire) = codex_core::wire_tests::capture(reply.clone());
+                state.sessions = sessions;
+                let mut params = json!({"workspaceId":"w","threadId":"t"});
+                if method.starts_with("list_") {
+                    params["cursor"] = json!("c");
+                }
+                if method == "list_thread_turns" {
+                    params["itemsView"] = json!("notLoaded");
+                }
+                let response = rpc::handle_rpc_request(&state, method, params, "test".into())
+                    .await
+                    .unwrap();
+                assert_eq!(response, reply);
+                let request = wire.await.unwrap();
+                assert_eq!(request["method"], wire_method);
+                assert_eq!(request["params"], expected);
+            }
+        });
     }
 
     #[test]
