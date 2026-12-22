@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { openForkReleases } from "@services/tauri";
 import type { DebugEntry } from "../../../types";
 import { useUpdater } from "./useUpdater";
 import { STORAGE_KEY_PENDING_POST_UPDATE_VERSION } from "../utils/postUpdateRelease";
@@ -19,6 +20,8 @@ vi.mock("@tauri-apps/plugin-process", () => ({
   relaunch: vi.fn(),
 }));
 
+vi.mock("@services/tauri", () => ({ openForkReleases: vi.fn() }));
+
 const checkMock = vi.mocked(check);
 const relaunchMock = vi.mocked(relaunch);
 const fetchMock = vi.fn();
@@ -34,6 +37,20 @@ describe("useUpdater", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it("only opens the fork release page on request in manual builds", async () => {
+    vi.stubEnv("VITE_MANUAL_UPDATES", "true");
+    vi.stubEnv("DEV", false);
+    localStorage.setItem(STORAGE_KEY_PENDING_POST_UPDATE_VERSION, __APP_VERSION__);
+    const { result } = renderHook(() => useUpdater({}));
+    expect(openForkReleases).not.toHaveBeenCalled();
+    await act(async () => result.current.checkForUpdates({ announceNoUpdate: true }));
+    expect(openForkReleases).toHaveBeenCalledTimes(1);
+    expect(checkMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.current.state.stage).toBe("idle");
   });
 
   it("sets error state when update check fails", async () => {

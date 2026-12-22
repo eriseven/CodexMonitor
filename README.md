@@ -216,6 +216,23 @@ For new setups, copy `.testflight.local.env.example` to `.testflight.local.env` 
 
 ## Release Build
 
+### Manual installers for this fork
+
+Download [eriseven/CodexMonitor releases](https://github.com/eriseven/CodexMonitor/releases).
+These builds open the fork's releases page for manual updates and disable the
+upstream Sentry destination. They use the existing app identifier and data
+directory. Back up settings before switching between builds.
+
+Run the **Manual installers** workflow on a reviewed commit, or run
+`bash scripts/build-manual-release.sh` after `npm ci` on the native host
+(Git Bash on Windows). The script packages the daemon and its control tool.
+Outputs under `release-artifacts/` include a macOS arm64 DMG with an ad hoc
+signature and no notarization, an unsigned Windows x64 NSIS installer, and
+Linux x64 DEB and RPM packages. The workflow uploads artifacts for review.
+Publish the checked packages and their SHA-256 sums together on GitHub.
+
+### Standard Tauri build
+
 Build the production Tauri bundle:
 
 ```bash

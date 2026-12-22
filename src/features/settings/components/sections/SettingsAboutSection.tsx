@@ -37,7 +37,7 @@ export function SettingsAboutSection({
 }: SettingsAboutSectionProps) {
   const [appBuildType, setAppBuildType] = useState<AppBuildType | "unknown">("unknown");
   const [updaterEnabled, setUpdaterEnabled] = useState(false);
-  const { state: updaterState, checkForUpdates, startUpdate } = useUpdater({
+  const { state: updaterState, checkForUpdates, startUpdate, manualUpdates } = useUpdater({
     enabled: updaterEnabled,
     autoCheckOnMount: false,
   });
@@ -110,17 +110,21 @@ export function SettingsAboutSection({
       </div>
       <div className="settings-field">
         <div className="settings-label">App Updates</div>
-        <SettingsToggleRow
-          title="Automatically check for app updates"
-          subtitle="When enabled, CodexMonitor checks for new app versions on launch."
-        >
-          <SettingsToggleSwitch
-            pressed={appSettings.automaticAppUpdateChecksEnabled}
-            onClick={() => {
-              onToggleAutomaticAppUpdateChecks?.();
-            }}
-          />
-        </SettingsToggleRow>
+        {manualUpdates ? (
+          <div className="settings-help">Install updates manually from the fork’s GitHub releases.</div>
+        ) : (
+          <SettingsToggleRow
+            title="Automatically check for app updates"
+            subtitle="When enabled, CodexMonitor checks for new app versions on launch."
+          >
+            <SettingsToggleSwitch
+              pressed={appSettings.automaticAppUpdateChecksEnabled}
+              onClick={() => {
+                onToggleAutomaticAppUpdateChecks?.();
+              }}
+            />
+          </SettingsToggleRow>
+        )}
         <div className="settings-help">
           Currently running version <code>{__APP_VERSION__}</code>
         </div>
@@ -184,7 +188,8 @@ export function SettingsAboutSection({
               }
               onClick={() => void checkForUpdates({ announceNoUpdate: true })}
             >
-              {updaterState.stage === "checking" ? "Checking..." : "Check for updates"}
+              {manualUpdates ? "View releases on GitHub" :
+                updaterState.stage === "checking" ? "Checking..." : "Check for updates"}
             </button>
           )}
         </div>

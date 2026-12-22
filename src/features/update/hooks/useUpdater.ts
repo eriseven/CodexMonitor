@@ -4,6 +4,7 @@ import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import type { DownloadEvent, Update } from "@tauri-apps/plugin-updater";
 import type { DebugEntry } from "../../../types";
+import { openForkReleases } from "@services/tauri";
 import {
   buildReleaseTagUrl,
   clearPendingPostUpdateVersion,
@@ -66,6 +67,7 @@ export function useUpdater({
   autoCheckOnMount = true,
   onDebug,
 }: UseUpdaterOptions) {
+  const manualUpdates = import.meta.env.VITE_MANUAL_UPDATES === "true";
   const [state, setState] = useState<UpdateState>({ stage: "idle" });
   const [postUpdateNotice, setPostUpdateNotice] = useState<PostUpdateNoticeState>(
     null,
@@ -98,6 +100,11 @@ export function useUpdater({
     let update: Awaited<ReturnType<typeof check>> | null = null;
     try {
       clearLatestTimeout();
+      if (manualUpdates) {
+        await openForkReleases();
+        setState({ stage: "idle" });
+        return;
+      }
       setState({ stage: "checking" });
       update = await check();
       if (!update) {
@@ -134,7 +141,7 @@ export function useUpdater({
         await update?.close();
       }
     }
-  }, [clearLatestTimeout, enabled, onDebug]);
+  }, [clearLatestTimeout, enabled, manualUpdates, onDebug]);
 
   const startUpdate = useCallback(async () => {
     if (!enabled) {
@@ -211,7 +218,7 @@ export function useUpdater({
   }, [checkForUpdates, enabled, onDebug]);
 
   useEffect(() => {
-    if (!enabled || !autoCheckOnMount || import.meta.env.DEV || !isTauri()) {
+    if (!enabled || manualUpdates || !autoCheckOnMount || import.meta.env.DEV || !isTauri()) {
       return;
     }
     if (hasAttemptedAutoCheckRef.current) {
@@ -219,10 +226,10 @@ export function useUpdater({
     }
     hasAttemptedAutoCheckRef.current = true;
     void checkForUpdates();
-  }, [autoCheckOnMount, checkForUpdates, enabled]);
+  }, [autoCheckOnMount, checkForUpdates, enabled, manualUpdates]);
 
   useEffect(() => {
-    if (!enabled || !isTauri()) {
+    if (!enabled || manualUpdates || !isTauri()) {
       return;
     }
     const pendingVersion = loadPendingPostUpdateVersion();
@@ -299,7 +306,7 @@ export function useUpdater({
     return () => {
       cancelled = true;
     };
-  }, [enabled, onDebug]);
+  }, [enabled, manualUpdates, onDebug]);
 
   useEffect(() => {
     return () => {
@@ -314,6 +321,7 @@ export function useUpdater({
   }, []);
 
   return {
+    manualUpdates,
     state,
     startUpdate,
     checkForUpdates,

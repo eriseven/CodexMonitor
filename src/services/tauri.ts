@@ -546,6 +546,10 @@ export async function startReview(
   return invoke("start_review", payload);
 }
 
+export async function openForkReleases() {
+  await openUrl("https://github.com/eriseven/CodexMonitor/releases/latest");
+}
+
 export async function openMcpUrl(value: string) {
   const url = safeElicitationUrl(value);
   if (!url) throw new Error("Invalid MCP URL");
